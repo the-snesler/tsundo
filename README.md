@@ -4,7 +4,7 @@
 
 Tsundo is a media tracker that focuses on the physicality of the media, be it books, movies, or games. It is designed to feel like a personal library for your collection, and to help you keep track of what you own, what you're enjoying, and what you've experienced. Tsundo tracks games (via IGDB), movies and TV shows (via TMDB), and books (via Goodreads).
 
-<img width="1484" height="981" alt="Screenshot 2026-07-19 at 1 29 04 PM" src="https://github.com/user-attachments/assets/61cefb58-90e5-4952-8d0c-ea3fa5035eaa" />
+<img width="3420" height="2148" alt="image" src="https://github.com/user-attachments/assets/a5b3e566-8336-4b39-a873-035937b1f022" />
 
 ## Getting Started
 
