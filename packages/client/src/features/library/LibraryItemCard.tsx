@@ -320,7 +320,7 @@ export function LibraryItemCard({
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -12 }}
                   transition={{ type: "spring", stiffness: 500, damping: 40 }}
-                  className="absolute inset-x-0 top-0 text-[11px] text-muted sm:text-xs"
+                  className="absolute inset-x-0 top-0 text-[11px]/4 text-muted sm:text-xs"
                 >
                   <TruncatedText className="block">
                     {displayCaption}
@@ -334,12 +334,15 @@ export function LibraryItemCard({
             <Tooltip
               content={`S${upcoming.season}E${upcoming.episode} · ${airingLabel(upcoming.airDate, today)}`}
             >
-              <p className="truncate text-[11px] text-accent sm:text-xs">
+              <p className="truncate text-[11px]/4 text-accent sm:text-xs">
                 {airingLabel(upcoming.airDate, today)}
               </p>
             </Tooltip>
           ) : (
-            <TruncatedText as="p" className="text-[11px] text-muted sm:text-xs">
+            <TruncatedText
+              as="p"
+              className="text-[11px]/4 text-muted sm:text-xs"
+            >
               {displayCaption}
             </TruncatedText>
           )}

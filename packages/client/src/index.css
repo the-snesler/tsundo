@@ -184,7 +184,10 @@
    * fit a row; the cover zone shrinks with them. */
   @media (width < 40rem) {
     .shelf-rows {
-      --shelf-cover-h: calc(188px * 0.8);
+      /* Whole pixels, tall enough for the tallest case (190mm x 0.8): the
+       * strip below clips vertically, and a fractional zone leaves it a
+       * pixel of vertical scroll. */
+      --shelf-cover-h: 152px;
       --shelf-ledge-h: 10px;
       --shelf-label-h: 38px;
       --shelf-row-gap: 12px;
@@ -192,11 +195,16 @@
   }
 
   /* A single-shelf strip that scrolls sideways (the phone In Progress row).
-   * The ledge background stays put while the covers slide along it. */
+   * The ledge background stays put while the covers slide along it.
+   * overflow-x: auto alone computes overflow-y to auto too, and any
+   * vertical overflow (even half a pixel of label text) then makes the
+   * strip a vertical scroller that captures vertical swipes meant for the
+   * page. Clip y, and keep card heights summing to the zone exactly. */
   .shelf-strip {
     flex-wrap: nowrap;
     justify-content: flex-start;
     overflow-x: auto;
+    overflow-y: hidden;
     overscroll-behavior-x: contain;
     scroll-snap-type: x proximity;
     scrollbar-width: none;
