@@ -1,6 +1,7 @@
 import type { BookDetail, BookSearchResult, BookSeries } from "@tsundo/shared";
 
 const AUTOCOMPLETE_URL = "https://www.goodreads.com/book/auto_complete";
+const BOOK_PAGE_URL = "https://www.goodreads.com/book/show";
 const GRAPHQL_URL =
   "https://kxbwmqov6jgg3daaamb744ycu4.appsync-api.us-east-1.amazonaws.com/graphql";
 
@@ -8,6 +9,32 @@ const GRAPHQL_URL =
  * liberated from Goodreads _app JS chunk and also Grimmory.
  */
 const DEFAULT_APPSYNC_KEY = "da2-d2fyuybwsbf3poyquvbp2mbiwu";
+
+/**
+ * Goodreads' AWS WAF challenges AppSync book queries from non-browser
+ * User-Agents, and from browser ones after a few requests a minute
+ * (grimmory-tools/grimmory#3296), so GraphQL is only the fallback for the
+ * public book page, which carries the same data. Set GOODREADS_USER_AGENT to
+ * replace this one when it ages out.
+ */
+const DEFAULT_BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
+
+/**
+ * How long to stop using a route after the WAF challenges it. A challenge
+ * was seen to last about five minutes, and challenged requests keep the
+ * limit tripped, so retrying sooner only extends it.
+ */
+const BLOCK_COOLDOWN_MS = 10 * 60_000;
+
+type BookRoute = "page" | "graphql";
+const blockedUntil: Record<BookRoute, number> = { page: 0, graphql: 0 };
+
+/** Test-only: forget any route cool-down. */
+export function resetGoodreadsBlocks(): void {
+  blockedUntil.page = 0;
+  blockedUntil.graphql = 0;
+}
 
 /**
  * Goodreads (and its AppSync backend) get a single shared, sequential
@@ -41,7 +68,22 @@ export class GoodreadsAuthError extends Error {
   }
 }
 
-/** Fetches through the shared throttle, retrying once on 429/5xx with backoff. Never retries 401/403. */
+/**
+ * Error raised when Goodreads' AWS WAF blocks or challenges the request. This
+ * is bot filtering, not a bad key: a fresh GOODREADS_APPSYNC_KEY won't help,
+ * so it is never retried. AppSync answers with HTTP 202, an
+ * `x-amzn-waf-action` header and a `WAFForbiddenException` body.
+ */
+export class GoodreadsBlockedError extends Error {
+  constructor(action: string) {
+    super(
+      `Goodreads' AWS WAF blocked the request (action: ${action}); this is bot filtering, not a rotated x-api-key.`,
+    );
+    this.name = "GoodreadsBlockedError";
+  }
+}
+
+/** Fetches through the shared throttle, retrying once on 429/5xx with backoff. Never retries 401/403 or WAF blocks. */
 async function goodreadsFetch(
   input: string,
   init: RequestInit,
@@ -49,6 +91,10 @@ async function goodreadsFetch(
 ): Promise<Response> {
   await throttle();
   const res = await fetch(input, init);
+  const wafAction = res.headers.get("x-amzn-waf-action");
+  if (wafAction) {
+    throw new GoodreadsBlockedError(wafAction);
+  }
   if (res.status === 401 || res.status === 403) {
     throw new GoodreadsAuthError(res.status);
   }
@@ -231,6 +277,8 @@ async function appsync<TData>(
     headers: {
       "x-api-key": process.env.GOODREADS_APPSYNC_KEY ?? DEFAULT_APPSYNC_KEY,
       "Content-Type": "application/json",
+      "User-Agent":
+        process.env.GOODREADS_USER_AGENT ?? DEFAULT_BROWSER_USER_AGENT,
     },
     body: JSON.stringify({ operationName, variables, query }),
   });
@@ -243,6 +291,9 @@ async function appsync<TData>(
   // not found.
   if (payload.errors?.every((e) => e.errorType === "RESOURCE_NOT_FOUND"))
     return payload.data;
+  if (payload.errors?.some((e) => e.errorType === "WAFForbiddenException")) {
+    throw new GoodreadsBlockedError("block");
+  }
   if (payload.errors && payload.errors.length > 0) {
     throw new Error(
       `Goodreads GraphQL error: ${payload.errors.map((e) => e.message).join("; ")}`,
@@ -251,13 +302,116 @@ async function appsync<TData>(
   return payload.data;
 }
 
+type ApolloState = Record<string, unknown> & {
+  ROOT_QUERY?: Record<string, unknown>;
+};
+
+/** Inlines Apollo cache `{ __ref }` pointers. Depth-limited because the
+ *  cache is cyclic (a work's best book points back at the book). */
+function resolveRefs(value: unknown, state: ApolloState, depth = 0): unknown {
+  if (depth > 8 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value))
+    return value.map((entry) => resolveRefs(entry, state, depth + 1));
+  const ref = (value as { __ref?: unknown }).__ref;
+  if (typeof ref === "string")
+    return resolveRefs(state[ref] ?? null, state, depth + 1);
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [
+      key,
+      resolveRefs(entry, state, depth + 1),
+    ]),
+  );
+}
+
+/**
+ * The `getBookByLegacyId` result embedded in a public book page's Next.js
+ * data, in the same shape AppSync returns (the page renders from that
+ * query's Apollo cache). Returns null when the page says the book doesn't
+ * exist, and undefined when the page can't be read, including an unknown
+ * id: Goodreads renders that as a page without the query, which a layout
+ * change would look like too, so GraphQL makes that call instead.
+ */
+export function parseBookPage(html: string): unknown {
+  const match =
+    /<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(
+      html,
+    );
+  if (!match) return undefined;
+  let state: ApolloState | undefined;
+  try {
+    state = (
+      JSON.parse(match[1]) as {
+        props?: { pageProps?: { apolloState?: ApolloState } };
+      }
+    ).props?.pageProps?.apolloState;
+  } catch {
+    return undefined;
+  }
+  const root = state?.ROOT_QUERY;
+  if (!state || !root) return undefined;
+  const key = Object.keys(root).find((k) => k.startsWith("getBookByLegacyId("));
+  if (!key) return undefined;
+  return resolveRefs(root[key], state);
+}
+
+async function fetchBookPage(legacyId: number): Promise<unknown> {
+  // No browser User-Agent: book pages aren't challenged for the default one.
+  const res = await goodreadsFetch(`${BOOK_PAGE_URL}/${legacyId}`, {
+    method: "GET",
+  });
+  if (!res.ok) throw new Error(`Goodreads book page failed: ${res.status}`);
+  return parseBookPage(await res.text());
+}
+
+/**
+ * `getBookByLegacyId` for one book: from the public book page, which the WAF
+ * tolerates at our pace, else from AppSync with `query`. A route the WAF
+ * challenges is skipped for {@link BLOCK_COOLDOWN_MS}. Null means the book
+ * doesn't exist.
+ */
+async function loadBook<TBook>(
+  legacyId: number,
+  operationName: string,
+  query: string,
+): Promise<TBook | null> {
+  let blocked: GoodreadsBlockedError | undefined;
+  if (Date.now() >= blockedUntil.page) {
+    try {
+      const book = await fetchBookPage(legacyId);
+      if (book !== undefined) return book as TBook | null;
+    } catch (error) {
+      // Any page failure falls back to GraphQL; only a WAF block pauses it.
+      if (error instanceof GoodreadsBlockedError) {
+        blockedUntil.page = Date.now() + BLOCK_COOLDOWN_MS;
+        blocked = error;
+      }
+    }
+  }
+  if (Date.now() < blockedUntil.graphql) {
+    throw blocked ?? new GoodreadsBlockedError("cooling down");
+  }
+  try {
+    const data = await appsync<{ getBookByLegacyId?: TBook | null }>(
+      operationName,
+      query,
+      { legacyBookId: legacyId },
+    );
+    return data?.getBookByLegacyId ?? null;
+  } catch (error) {
+    if (error instanceof GoodreadsBlockedError)
+      blockedUntil.graphql = Date.now() + BLOCK_COOLDOWN_MS;
+    throw error;
+  }
+}
+
 export async function fetchBookByLegacyId(
   legacyId: number,
 ): Promise<BookDetail | null> {
-  const data = await appsync<{
-    getBookByLegacyId?: GoodreadsBookByLegacyId | null;
-  }>("getBookPageData", GRAPHQL_QUERY, { legacyBookId: legacyId });
-  const book = data?.getBookByLegacyId;
+  const book = await loadBook<GoodreadsBookByLegacyId>(
+    legacyId,
+    "getBookPageData",
+    GRAPHQL_QUERY,
+  );
   if (!book) return null;
 
   const publicationDate = epochMsToIsoDate(book.details?.publicationTime);
@@ -299,12 +453,9 @@ query getBestEdition($legacyBookId: Int!) {
 export async function fetchBestEditionId(
   legacyId: number,
 ): Promise<number | null> {
-  const data = await appsync<{
-    getBookByLegacyId?: {
-      work?: { bestBook?: { legacyId?: number } | null } | null;
-    } | null;
-  }>("getBestEdition", BEST_EDITION_QUERY, { legacyBookId: legacyId });
-  const book = data?.getBookByLegacyId;
+  const book = await loadBook<{
+    work?: { bestBook?: { legacyId?: number } | null } | null;
+  }>(legacyId, "getBestEdition", BEST_EDITION_QUERY);
   if (!book) return null;
   const best = book.work?.bestBook?.legacyId;
   return typeof best === "number" && Number.isSafeInteger(best) && best > 0
