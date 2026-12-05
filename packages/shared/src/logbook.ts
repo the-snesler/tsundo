@@ -126,6 +126,9 @@ export interface PublicLogbookEntry {
   at: string | null;
   /** Absolute upstream CDN URL (IGDB, TMDB or Goodreads), or null. */
   coverUrl: string | null;
+  /** The title's page on IGDB, TMDB or Goodreads. Null for a game whose
+   *  IGDB slug isn't cached yet. */
+  url: string | null;
   /** Half-stars, 0.5–5, or null when unrated. */
   rating: number | null;
   /** Episode entries only: e.g. "S1E3–E7". */

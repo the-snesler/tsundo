@@ -178,9 +178,9 @@ export function LogbookFeedSection() {
         <>
           <p className="text-sm text-muted">
             Embed your logbook on another site. The feed is JSON with each
-            entry’s title, date, cover URL and rating, newest first, and any
-            website can fetch it. Notes and the rest of your library stay
-            private.
+            entry’s title, date, cover, rating and catalog link, newest first,
+            and any website can fetch it. Notes and the rest of your library
+            stay private.
           </p>
           <p className="mt-2 text-xs text-muted">
             Anyone with this URL can read your logbook, including visitors who
@@ -195,7 +195,7 @@ export function LogbookFeedSection() {
           {`const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const res = await fetch(\`${url}?limit=20&tz=\${tz}\`);
 const { entries } = await res.json();
-// entries[i]: { title, date, at, coverUrl, rating, mediaType, kind, episodes? }`}
+// entries[i]: { title, date, at, coverUrl, url, rating, mediaType, kind, episodes? }`}
         </pre>
       )}
     </SecretUrlSection>

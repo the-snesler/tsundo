@@ -29,7 +29,30 @@ interface FeedItem {
   mediaType: MediaType;
   title: string;
   coverUrl: string | null;
+  url: string | null;
   rating: number | null;
+}
+
+/** The title's page on its catalog, matching the app's detail-page links.
+ *  IGDB pages are keyed by slug, so a game whose card was never cached (or
+ *  predates slugs) has none; TMDB and Goodreads only need the id. */
+export function sourceUrl(
+  medium: MediaType,
+  sourceId: string,
+  slug?: string | null,
+): string | null {
+  switch (medium) {
+    case "game":
+      return slug
+        ? `https://www.igdb.com/games/${encodeURIComponent(slug)}`
+        : null;
+    case "movie":
+      return `https://www.themoviedb.org/movie/${encodeURIComponent(sourceId)}`;
+    case "tv":
+      return `https://www.themoviedb.org/tv/${encodeURIComponent(sourceId)}`;
+    case "book":
+      return `https://www.goodreads.com/book/show/${encodeURIComponent(sourceId)}`;
+  }
 }
 
 /** A day formatter for an IANA zone, or null when the zone is unknown. */
@@ -113,7 +136,7 @@ export async function readPublicLogbook(
   const [games, movies, shows, books] = await Promise.all([
     database
       .selectFrom("game_metadata")
-      .select(["igdb_id as id", "name", "cover_image_id as cover"])
+      .select(["igdb_id as id", "name", "cover_image_id as cover", "slug"])
       .where("igdb_id", "in", ownedIds("game"))
       .execute(),
     database
@@ -134,7 +157,7 @@ export async function readPublicLogbook(
   ]);
   const cards: Record<
     MediaType,
-    Map<string, { name: string; coverUrl: string | null }>
+    Map<string, { name: string; coverUrl: string | null; slug?: string | null }>
   > = {
     game: new Map(
       games.map((r) => [
@@ -142,6 +165,7 @@ export async function readPublicLogbook(
         {
           name: r.name,
           coverUrl: r.cover ? `${IGDB_COVER_BASE}/${r.cover}.jpg` : null,
+          slug: r.slug,
         },
       ]),
     ),
@@ -177,6 +201,7 @@ export async function readPublicLogbook(
       mediaType: medium,
       title: card?.name ?? `Untitled ${UNTITLED_NOUN[medium]}`,
       coverUrl: card?.coverUrl ?? null,
+      url: sourceUrl(medium, row.source_id, card?.slug),
       rating: row.rating,
     };
     for (const moment of JSON.parse(row.completions) as Moment[]) {
@@ -219,6 +244,7 @@ export async function readPublicLogbook(
       date: entry.date,
       at: isInstant(entry.moment) ? entry.moment : null,
       coverUrl: item.coverUrl,
+      url: item.url,
       rating: item.rating,
       ...(entry.kind === "episodes"
         ? { episodes: entry.label, episodeCount: entry.episodes.length }

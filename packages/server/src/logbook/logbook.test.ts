@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runMigrations } from "../db/migrations.js";
 import type { Database } from "../db/types.js";
 import { libraryItemDocToRow } from "../sync/row.js";
+import { sourceUrl } from "./feed.js";
 import type * as RoutesModule from "./routes.js";
 
 process.env.DATABASE_URL = "sqlite://:memory:";
@@ -89,8 +90,8 @@ async function seed() {
       item("book:4", { completions: ["2026-01-10"] }),
     ])
     .execute();
-  await sql`INSERT INTO game_metadata (igdb_id, name, genres, platforms, fetched_at, cover_image_id)
-    VALUES (1, 'A game', '[]', '[]', 1, 'co1abc')`.execute(database);
+  await sql`INSERT INTO game_metadata (igdb_id, name, genres, platforms, fetched_at, cover_image_id, slug)
+    VALUES (1, 'A game', '[]', '[]', 1, 'co1abc', 'a-game')`.execute(database);
   await sql`INSERT INTO tv_metadata (tmdb_id, name, fetched_at, poster_path)
     VALUES (7, 'A show', 1, '/show.jpg')`.execute(database);
   await sql`INSERT INTO movie_metadata (tmdb_id, name, fetched_at, poster_path)
@@ -163,6 +164,7 @@ describe("public logbook feed", () => {
         date: "2026-03-02",
         at: "2026-03-02T21:00:00.000Z",
         coverUrl: "https://image.tmdb.org/t/p/w342/show.jpg",
+        url: "https://www.themoviedb.org/tv/7",
         rating: null,
         episodes: "S1E1–E2",
         episodeCount: 2,
@@ -176,6 +178,7 @@ describe("public logbook feed", () => {
         at: "2026-03-01T03:30:00.000Z",
         coverUrl:
           "https://images.igdb.com/igdb/image/upload/t_cover_big/co1abc.jpg",
+        url: "https://www.igdb.com/games/a-game",
         rating: 4.5,
       },
       {
@@ -186,6 +189,7 @@ describe("public logbook feed", () => {
         date: "2026-02-15",
         at: null,
         coverUrl: "https://image.tmdb.org/t/p/w342/movie.jpg",
+        url: "https://www.themoviedb.org/movie/2",
         rating: null,
       },
       {
@@ -196,9 +200,18 @@ describe("public logbook feed", () => {
         date: "2026-01-10",
         at: null,
         coverUrl: null,
+        // Uncached, but Goodreads pages only need the id.
+        url: "https://www.goodreads.com/book/show/4",
         rating: null,
       },
     ]);
+  });
+
+  it("links a game only once its IGDB slug is cached", () => {
+    expect(sourceUrl("game", "1", null)).toBeNull();
+    expect(sourceUrl("game", "1", "a game/1")).toBe(
+      "https://www.igdb.com/games/a%20game%2F1",
+    );
   });
 
   it("places instants on the requested time zone's day", async () => {
