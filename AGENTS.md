@@ -65,7 +65,7 @@ packages/
         ├── auth/index.ts   single-user scrypt password + sha256-hashed bearer session tokens
         ├── igdb/           IGDB v4 API client (Twitch OAuth2, self-throttle, 401-retry-once); CARD_FIELDS/DETAIL_FIELDS query splitting, best-effort time-to-beat
         ├── tmdb/           TMDB v3 client (static Bearer TMDB_TOKEN, ~100ms self-throttle, 429-retry-once); movie/tv search + card/detail fetches, per-season episode fetches
-        ├── goodreads/      Goodreads client (autocomplete search JSON + internal AppSync GraphQL getBookPageData; ~1s+jitter throttle; GOODREADS_APPSYNC_KEY env override)
+        ├── goodreads/      Goodreads client (autocomplete search JSON; book data parsed from the public book page's `__NEXT_DATA__` Apollo cache, falling back to internal AppSync GraphQL getBookPageData with a browser User-Agent; 10-min cool-down per route after an AWS WAF challenge; ~1s+jitter throttle; GOODREADS_APPSYNC_KEY / GOODREADS_USER_AGENT env overrides)
         ├── covers/         ThumbHash cover placeholders: size-independent cover keys + background hashing queue → cover_hashes
         ├── games/ movies/ tv/ books/   cache-first metadata endpoints per medium — search / batch-by-ids card / detail (by-slug for games, by-id elsewhere); row↔DTO mappers and upserts live directly in each routes.ts
         └── people/         GET /api/people/by-id/:id — TMDB person + acting credits, cached whole as JSON in person_metadata (shared TTL; no card tier or search)
@@ -326,14 +326,14 @@ Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|type
 - `packages/server/src/db/migrations.ts` — schema history; append new migrations here.
 - `packages/server/src/igdb/client.ts` — all outbound IGDB calls, rate limiting, retry-on-401; `CARD_FIELDS`/`DETAIL_FIELDS` query splitting and the `igdbFetch(url, body)` seam that lets a second endpoint (`game_time_to_beats`) share the same throttle/auth/retry plumbing.
 - `packages/server/src/tmdb/client.ts` — all outbound TMDB calls (movies + TV, search/card/detail, per-season episode fetches, throttle + 429 handling).
-- `packages/server/src/goodreads/client.ts` — Goodreads autocomplete search + AppSync GraphQL detail lookup, 1s+jitter politeness throttle, hard-fail on 401/403 (key rotated).
+- `packages/server/src/goodreads/client.ts` — Goodreads autocomplete search + book-page detail lookup (AppSync GraphQL fallback, which Goodreads' WAF only tolerates a few times a minute even with a browser User-Agent), 1s+jitter politeness throttle, `GoodreadsBlockedError` + per-route cool-down on WAF challenges, hard-fail on AppSync 401/403 (key rotated).
 - `packages/server/src/{games,movies,tv,books}/routes.ts` — per-medium card/detail row↔DTO mappers, upserts, `METADATA_TTL_MS` staleness checks, and the `/api/<medium>` handlers.
 - `packages/client/src/db/{gameCards,movieCards,tvCards,bookCards}.ts` — the local-only offline card caches: schema, card→doc projection, upsert helpers.
 - `packages/client/src/features/media/status.ts` — per-media status labels (`STATUS_LABELS`), exposed subsets (`STATUSES_BY_MEDIA`), completion-date prompts.
 - `packages/client/src/features/media/libraryActions.ts` — `LogTarget` + `newLibraryItem()`, the single choke point every add-to-library path goes through.
 - `packages/client/src/db/replication.ts` — client-side RxDB replication wiring against the sync routes.
 - `packages/client/src/auth.ts` — `authFetch()`, the required wrapper for all authenticated client requests.
-- `.env` (root, gitignored) — `IGDB_CLIENT_ID` / `IGDB_CLIENT_SECRET` / `TMDB_TOKEN` (TMDB API Read Access Token, Bearer). Optional: `GOODREADS_APPSYNC_KEY` (overrides the built-in AppSync api key if Goodreads rotates it). Server also reads `SERVER_PORT` (falls back to `PORT`), `DATABASE_URL`, `DATA_DIR`, `STATIC_DIR`; client (`vite.config.ts`) reads `CLIENT_PORT` and `SERVER_PORT` for its own port and proxy target (all optional, sensible defaults). `.env.example` (root, committed) is the template — `cp .env.example .env` and fill in real values.
+- `.env` (root, gitignored) — `IGDB_CLIENT_ID` / `IGDB_CLIENT_SECRET` / `TMDB_TOKEN` (TMDB API Read Access Token, Bearer). Optional: `GOODREADS_APPSYNC_KEY` (overrides the built-in AppSync api key if Goodreads rotates it) and `GOODREADS_USER_AGENT` (the browser User-Agent sent on the AppSync fallback, for when the built-in one ages out). Server also reads `SERVER_PORT` (falls back to `PORT`), `DATABASE_URL`, `DATA_DIR`, `STATIC_DIR`; client (`vite.config.ts`) reads `CLIENT_PORT` and `SERVER_PORT` for its own port and proxy target (all optional, sensible defaults). `.env.example` (root, committed) is the template — `cp .env.example .env` and fill in real values.
 - `turbo.json` — task graph (`build`/`typecheck`/`lint` depend on `^build`; `test`/`dev` don't) + `globalPassThroughEnv` (the allowlist that lets `SERVER_PORT`/`DATA_DIR`/API keys reach tasks under Turbo 2 strict env mode).
 
 ## Runtime/Tooling Preferences
