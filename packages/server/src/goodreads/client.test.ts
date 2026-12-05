@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchBestEditionId } from "./client.js";
+import {
+  fetchBestEditionId,
+  fetchBookByLegacyId,
+  GoodreadsBlockedError,
+} from "./client.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -65,6 +69,42 @@ describe("fetchBestEditionId", () => {
     );
     const failed = fetchBestEditionId(1);
     const assertion = expect(failed).rejects.toThrow("boom");
+    await vi.runAllTimersAsync();
+    await assertion;
+  });
+});
+
+describe("AWS WAF blocks", () => {
+  const wafBody = {
+    errors: [{ errorType: "WAFForbiddenException", message: "403 Forbidden" }],
+  };
+
+  it("reports a WAF challenge as a block, without retrying", async () => {
+    vi.useFakeTimers();
+    // What AppSync sent from Dec 2026 for a non-browser client.
+    const fetch = vi.fn(async () =>
+      Response.json(wafBody, {
+        status: 202,
+        headers: { "x-amzn-waf-action": "challenge" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const failed = fetchBookByLegacyId(54493401);
+    const assertion = expect(failed).rejects.toThrow(GoodreadsBlockedError);
+    await vi.runAllTimersAsync();
+    await assertion;
+    await expect(failed).rejects.toThrow("challenge");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("recognises a WAFForbiddenException body without the header", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(wafBody)),
+    );
+    const failed = fetchBestEditionId(1);
+    const assertion = expect(failed).rejects.toThrow(GoodreadsBlockedError);
     await vi.runAllTimersAsync();
     await assertion;
   });

@@ -41,7 +41,22 @@ export class GoodreadsAuthError extends Error {
   }
 }
 
-/** Fetches through the shared throttle, retrying once on 429/5xx with backoff. Never retries 401/403. */
+/**
+ * Error raised when Goodreads' AWS WAF blocks or challenges the request. This
+ * is bot filtering, not a bad key: a fresh GOODREADS_APPSYNC_KEY won't help,
+ * so it is never retried. AppSync answers with HTTP 202, an
+ * `x-amzn-waf-action` header and a `WAFForbiddenException` body.
+ */
+export class GoodreadsBlockedError extends Error {
+  constructor(action: string) {
+    super(
+      `Goodreads' AWS WAF blocked the request (action: ${action}); this is bot filtering, not a rotated x-api-key.`,
+    );
+    this.name = "GoodreadsBlockedError";
+  }
+}
+
+/** Fetches through the shared throttle, retrying once on 429/5xx with backoff. Never retries 401/403 or WAF blocks. */
 async function goodreadsFetch(
   input: string,
   init: RequestInit,
@@ -49,6 +64,10 @@ async function goodreadsFetch(
 ): Promise<Response> {
   await throttle();
   const res = await fetch(input, init);
+  const wafAction = res.headers.get("x-amzn-waf-action");
+  if (wafAction) {
+    throw new GoodreadsBlockedError(wafAction);
+  }
   if (res.status === 401 || res.status === 403) {
     throw new GoodreadsAuthError(res.status);
   }
@@ -243,6 +262,9 @@ async function appsync<TData>(
   // not found.
   if (payload.errors?.every((e) => e.errorType === "RESOURCE_NOT_FOUND"))
     return payload.data;
+  if (payload.errors?.some((e) => e.errorType === "WAFForbiddenException")) {
+    throw new GoodreadsBlockedError("block");
+  }
   if (payload.errors && payload.errors.length > 0) {
     throw new Error(
       `Goodreads GraphQL error: ${payload.errors.map((e) => e.message).join("; ")}`,
