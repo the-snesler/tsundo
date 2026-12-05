@@ -1,0 +1,117 @@
+import {
+  MEDIA_TYPES,
+  type CreatedLogbookFeed,
+  type LogbookFeedSettings,
+  type MediaType,
+  type PublicLogbookResponse,
+} from "@tsundo/shared";
+import type { Hono } from "hono";
+import type { Kysely } from "kysely";
+import { createHash, randomBytes } from "node:crypto";
+import { db as defaultDb } from "../db/index.js";
+import type { Database } from "../db/types.js";
+import { PUBLIC_API_PREFIX } from "../security.js";
+import {
+  DEFAULT_LIMIT,
+  MAX_LIMIT,
+  dayFormatter,
+  readPublicLogbook,
+} from "./feed.js";
+
+const OWNER = "owner";
+const hash = (token: string) =>
+  createHash("sha256").update(token).digest("hex");
+
+/**
+ * Mount before the session gate: the random feed token is the credential.
+ * Responds 404 for an unknown token and when the feed is off, so the URL
+ * reveals nothing about whether a feed exists.
+ */
+export function registerLogbookFeedRoutes(
+  app: Hono,
+  database: Kysely<Database> = defaultDb,
+): void {
+  app.get(`${PUBLIC_API_PREFIX}logbook/:token`, async (c) => {
+    const token = c.req.param("token");
+    if (!/^[a-f0-9]{64}$/.test(token))
+      return c.json({ error: "Not found" }, 404);
+    const feed = await database
+      .selectFrom("logbook_feed")
+      .select("id")
+      .where("id", "=", OWNER)
+      .where("token_hash", "=", hash(token))
+      .executeTakeFirst();
+    if (!feed) return c.json({ error: "Not found" }, 404);
+
+    const timeZone = c.req.query("tz") || "UTC";
+    if (!dayFormatter(timeZone))
+      return c.json({ error: "tz must be an IANA time zone" }, 400);
+    const rawLimit = c.req.query("limit");
+    const limit = rawLimit === undefined ? DEFAULT_LIMIT : Number(rawLimit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT)
+      return c.json(
+        { error: `limit must be an integer from 1 to ${MAX_LIMIT}` },
+        400,
+      );
+    const type = c.req.query("type");
+    if (type !== undefined && !MEDIA_TYPES.includes(type as MediaType))
+      return c.json(
+        { error: `type must be one of ${MEDIA_TYPES.join(", ")}` },
+        400,
+      );
+
+    const entries = await readPublicLogbook(database, {
+      timeZone,
+      limit,
+      mediaType: type as MediaType | undefined,
+    });
+    // Short shared caching: a personal site may hit this on every page view,
+    // and a revoked URL stops working within five minutes.
+    c.header("Cache-Control", "public, max-age=300");
+    return c.json({ entries } satisfies PublicLogbookResponse);
+  });
+}
+
+/** All management routes must be mounted after the session gate. */
+export function registerLogbookFeedSettingsRoutes(
+  app: Hono,
+  database: Kysely<Database> = defaultDb,
+): void {
+  app.get("/api/settings/logbook-feed", async (c) => {
+    const row = await database
+      .selectFrom("logbook_feed")
+      .select("created_at")
+      .where("id", "=", OWNER)
+      .executeTakeFirst();
+    return c.json({
+      enabled: !!row,
+      createdAt: row?.created_at ?? null,
+    } satisfies LogbookFeedSettings);
+  });
+  app.post("/api/settings/logbook-feed", async (c) => {
+    const token = randomBytes(32).toString("hex");
+    const createdAt = Date.now();
+    await database
+      .insertInto("logbook_feed")
+      .values({ id: OWNER, token_hash: hash(token), created_at: createdAt })
+      .onConflict((oc) =>
+        oc
+          .column("id")
+          .doUpdateSet({ token_hash: hash(token), created_at: createdAt }),
+      )
+      .execute();
+    c.header("Cache-Control", "no-store");
+    return c.json({
+      enabled: true,
+      createdAt,
+      path: `${PUBLIC_API_PREFIX}logbook/${token}`,
+    } satisfies CreatedLogbookFeed);
+  });
+  app.delete("/api/settings/logbook-feed", async (c) => {
+    await database.deleteFrom("logbook_feed").where("id", "=", OWNER).execute();
+    return c.json({
+      enabled: false,
+      createdAt: null,
+    } satisfies LogbookFeedSettings);
+  });
+}

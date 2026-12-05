@@ -13,6 +13,7 @@ import { refreshCardCaches } from "../../db/refreshCards";
 import { updatePreferences } from "../../settings";
 import {
   CalendarSubscriptionSection,
+  LogbookFeedSection,
   ReleaseNotificationsSection,
 } from "./IntegrationSettings";
 import { ImportSources } from "./ImportSources";
@@ -248,6 +249,7 @@ export default function Settings() {
 
       <ImportSources />
       <CalendarSubscriptionSection />
+      <LogbookFeedSection />
       <ReleaseNotificationsSection />
 
       <SettingsSection title="Account">

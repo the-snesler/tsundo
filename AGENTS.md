@@ -357,8 +357,9 @@ Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|type
 ## Integration additions
 
 See `docs/integrations.md` for public browsing quotas/CORS, private iCal feeds,
+the token-gated public logbook feed (`server/src/logbook/`, any-origin CORS on `/api/public/*`),
 Apprise reminders, scheduled Trakt/BookOrbit/Steam imports, and recommendations.
-Integration state is server-only (`calendar_subscription`, `notification_settings`,
+Integration state is server-only (`calendar_subscription`, `logbook_feed`, `notification_settings`,
 `notification_deliveries`, `import_connections`, `import_book_links`,
 `import_settings`, `import_items`); it never
 enters RxDB replication. Every import source implements `ImportAdapter` (`server/src/imports/types.ts`,

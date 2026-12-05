@@ -76,6 +76,11 @@ export function createRateLimit({
   };
 }
 
+/** Token-authenticated embed routes (the public logbook feed). Any origin
+ *  may read them, so a personal site can fetch from the browser; they never
+ *  accept the session token, so opening CORS here exposes nothing else. */
+export const PUBLIC_API_PREFIX = "/api/public/";
+
 export function createCorsMiddleware(origin?: string): MiddlewareHandler {
   let configured: string | undefined;
   if (origin) {
@@ -94,9 +99,11 @@ export function createCorsMiddleware(origin?: string): MiddlewareHandler {
   }
   return cors({
     origin: (requestOrigin, c) =>
-      requestOrigin === (configured ?? new URL(c.req.url).origin)
-        ? requestOrigin
-        : "",
+      c.req.path.startsWith(PUBLIC_API_PREFIX)
+        ? "*"
+        : requestOrigin === (configured ?? new URL(c.req.url).origin)
+          ? requestOrigin
+          : "",
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["Authorization", "Content-Type"],
     maxAge: 600,

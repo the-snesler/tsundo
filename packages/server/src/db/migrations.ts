@@ -686,6 +686,20 @@ const migrations: Migration[] = [
       }
     },
   },
+  {
+    id: 28,
+    name: "public-logbook-feed",
+    async up(db) {
+      // Same shape as calendar_subscription: one owner row holding the hash
+      // of the feed's secret token. No row means the feed is off.
+      await db.schema
+        .createTable("logbook_feed")
+        .addColumn("id", "text", (c) => c.primaryKey())
+        .addColumn("token_hash", "text", (c) => c.notNull())
+        .addColumn("created_at", "integer", (c) => c.notNull())
+        .execute();
+    },
+  },
 ];
 
 /**

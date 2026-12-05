@@ -237,6 +237,13 @@ export interface CalendarSubscriptionTable {
   created_at: number;
 }
 
+/** The public logbook feed's token hash; no row means the feed is off. */
+export interface LogbookFeedTable {
+  id: string;
+  token_hash: string;
+  created_at: number;
+}
+
 /** Server-only integration secrets; never part of library replication. */
 export interface NotificationSettingsTable {
   id: string;
@@ -273,6 +280,7 @@ export interface Database {
   auth_sessions: AuthSessionsTable;
   migrations: MigrationsTable;
   calendar_subscription: CalendarSubscriptionTable;
+  logbook_feed: LogbookFeedTable;
   notification_settings: NotificationSettingsTable;
   notification_deliveries: NotificationDeliveriesTable;
   tv_progress: TvProgressTable;

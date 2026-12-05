@@ -106,3 +106,13 @@ export type {
   NotificationSettingsUpdate,
 } from "./integrations.js";
 export * from "./imports.js";
+export { episodeRangeLabel, groupEpisodes } from "./logbook.js";
+export type {
+  CreatedLogbookFeed,
+  EpisodeRef,
+  FeedEntry,
+  LogbookFeedSettings,
+  LogEntry,
+  PublicLogbookEntry,
+  PublicLogbookResponse,
+} from "./logbook.js";
