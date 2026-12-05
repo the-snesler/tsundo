@@ -1,8 +1,4 @@
-import type {
-  CalendarSubscriptionSettings,
-  CreatedCalendarSubscription,
-  NotificationSettings,
-} from "@tsundo/shared";
+import type { NotificationSettings } from "@tsundo/shared";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { authFetch } from "../../auth";
 
@@ -17,28 +13,49 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export function CalendarSubscriptionSection() {
-  const [settings, setSettings] = useState<CalendarSubscriptionSettings | null>(
-    null,
-  );
+/** Both secret-URL integrations (calendar feed, public logbook) share one
+ *  shape: off until created, the URL revealed once, rotate or revoke. */
+interface SecretUrlSettings {
+  enabled: boolean;
+  createdAt: number | null;
+}
+
+function SecretUrlSection({
+  title,
+  settingsPath,
+  description,
+  noun,
+  revokedMessage,
+  children,
+}: {
+  title: string;
+  settingsPath: string;
+  description: ReactNode;
+  /** e.g. "calendar subscription", used in labels and messages. */
+  noun: string;
+  revokedMessage: string;
+  /** Extra content shown with a freshly revealed URL. */
+  children?: (url: string) => ReactNode;
+}) {
+  const [settings, setSettings] = useState<SecretUrlSettings | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    void request<CalendarSubscriptionSettings>("/api/settings/calendar").then(
+    void request<SecretUrlSettings>(settingsPath).then(
       (result) => {
         if (active) setSettings(result);
       },
       () => {
-        if (active) setError("Could not load calendar subscription settings.");
+        if (active) setError(`Could not load ${noun} settings.`);
       },
     );
     return () => {
       active = false;
     };
-  }, []);
+  }, [settingsPath, noun]);
 
   async function change(create: boolean) {
     setBusy(true);
@@ -46,30 +63,25 @@ export function CalendarSubscriptionSection() {
     setMessage(null);
     try {
       if (create) {
-        const result = await request<CreatedCalendarSubscription>(
-          "/api/settings/calendar",
+        const result = await request<SecretUrlSettings & { path: string }>(
+          settingsPath,
           { method: "POST" },
         );
         setSettings(result);
         setUrl(new URL(result.path, window.location.origin).href);
         setMessage(
-          "Subscription URL created. Previous subscription URLs are now revoked.",
+          `${capitalize(noun)} URL created. Previous URLs are now revoked.`,
         );
       } else {
         setSettings(
-          await request<CalendarSubscriptionSettings>(
-            "/api/settings/calendar",
-            { method: "DELETE" },
-          ),
+          await request<SecretUrlSettings>(settingsPath, { method: "DELETE" }),
         );
         setUrl(null);
-        setMessage("Calendar subscription revoked.");
+        setMessage(revokedMessage);
       }
     } catch (reason) {
       setError(
-        reason instanceof Error
-          ? reason.message
-          : "Could not update calendar subscription.",
+        reason instanceof Error ? reason.message : `Could not update ${noun}.`,
       );
     } finally {
       setBusy(false);
@@ -77,32 +89,27 @@ export function CalendarSubscriptionSection() {
   }
 
   return (
-    <Section title="Calendar subscription">
-      <p className="text-sm text-muted">
-        Add your collection’s releases, TV air dates, and completion history to
-        a calendar app by URL. Dates come from Tsundo’s cached metadata and
-        update when your calendar app refreshes the subscription.
-      </p>
-      <p className="mt-2 text-xs text-muted">
-        Anyone with this private URL can read the calendar. Generating a
-        replacement or revoking it disables the previous URL.
-      </p>
+    <Section title={title}>
+      {description}
       {url && (
-        <label className="mt-4 block text-sm text-muted">
-          Private subscription URL — copy it now
-          <input
-            aria-label="Private calendar subscription URL"
-            readOnly
-            value={url}
-            onFocus={(event) => event.currentTarget.select()}
-            className={inputClass}
-          />
-        </label>
+        <>
+          <label className="mt-4 block text-sm text-muted">
+            Private {noun} URL — copy it now
+            <input
+              aria-label={`Private ${noun} URL`}
+              readOnly
+              value={url}
+              onFocus={(event) => event.currentTarget.select()}
+              className={inputClass}
+            />
+          </label>
+          {children?.(url)}
+        </>
       )}
       {settings?.enabled && !url && (
         <p className="mt-3 text-sm text-muted">
-          A subscription is active. Generate a replacement to reveal a new
-          private URL.
+          A {noun} is active. Generate a replacement to reveal a new private
+          URL.
         </p>
       )}
       <div className="mt-4 flex flex-wrap gap-3">
@@ -114,7 +121,7 @@ export function CalendarSubscriptionSection() {
         >
           {settings?.enabled
             ? "Generate replacement URL"
-            : "Create subscription URL"}
+            : `Create ${noun} URL`}
         </button>
         {settings?.enabled && (
           <button
@@ -123,12 +130,75 @@ export function CalendarSubscriptionSection() {
             disabled={busy}
             onClick={() => void change(false)}
           >
-            Revoke subscription
+            Revoke {noun}
           </button>
         )}
       </div>
       <Feedback message={message} error={error} />
     </Section>
+  );
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+export function CalendarSubscriptionSection() {
+  return (
+    <SecretUrlSection
+      title="Calendar subscription"
+      settingsPath="/api/settings/calendar"
+      noun="calendar subscription"
+      revokedMessage="Calendar subscription revoked."
+      description={
+        <>
+          <p className="text-sm text-muted">
+            Add your collection’s releases, TV air dates, and completion history
+            to a calendar app by URL. Dates come from Tsundo’s cached metadata
+            and update when your calendar app refreshes the subscription.
+          </p>
+          <p className="mt-2 text-xs text-muted">
+            Anyone with this private URL can read the calendar. Generating a
+            replacement or revoking it disables the previous URL.
+          </p>
+        </>
+      }
+    />
+  );
+}
+
+export function LogbookFeedSection() {
+  return (
+    <SecretUrlSection
+      title="Public logbook feed"
+      settingsPath="/api/settings/logbook-feed"
+      noun="logbook feed"
+      revokedMessage="Logbook feed revoked."
+      description={
+        <>
+          <p className="text-sm text-muted">
+            Embed your logbook on another site. The feed is JSON with each
+            entry’s title, date, cover URL and rating, newest first, and any
+            website can fetch it. Notes and the rest of your library stay
+            private.
+          </p>
+          <p className="mt-2 text-xs text-muted">
+            Anyone with this URL can read your logbook, including visitors who
+            read your site’s source. Generating a replacement or revoking it
+            disables the previous URL within five minutes.
+          </p>
+        </>
+      }
+    >
+      {(url) => (
+        <pre className="mt-3 overflow-x-auto rounded bg-bg p-3 text-xs text-muted ring-1 ring-divider">
+          {`const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const res = await fetch(\`${url}?limit=20&tz=\${tz}\`);
+const { entries } = await res.json();
+// entries[i]: { title, date, at, coverUrl, rating, mediaType, kind, episodes? }`}
+        </pre>
+      )}
+    </SecretUrlSection>
   );
 }
 

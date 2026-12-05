@@ -19,6 +19,10 @@ import {
   registerCalendarFeedRoutes,
   registerCalendarSettingsRoutes,
 } from "./calendar/routes.js";
+import {
+  registerLogbookFeedRoutes,
+  registerLogbookFeedSettingsRoutes,
+} from "./logbook/routes.js";
 import { registerNotificationRoutes } from "./notifications/routes.js";
 import { registerImportRoutes } from "./imports/routes.js";
 import { ImportService } from "./imports/service.js";
@@ -44,6 +48,7 @@ export function createApp(importService = new ImportService(db)): Hono {
   registerAuthRoutes(app, undefined, { trustProxy });
   registerImageRoutes(app);
   registerCalendarFeedRoutes(app);
+  registerLogbookFeedRoutes(app);
   app.use(
     "/api/*",
     createAuthMiddleware(undefined, { publicCatalog: true, trustProxy }),
@@ -51,6 +56,7 @@ export function createApp(importService = new ImportService(db)): Hono {
 
   registerSettingsRoutes(app);
   registerCalendarSettingsRoutes(app);
+  registerLogbookFeedSettingsRoutes(app);
   registerNotificationRoutes(app);
   registerImportRoutes(app, importService);
   registerSyncRoutes(app, libraryItemsSync);

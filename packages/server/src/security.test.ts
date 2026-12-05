@@ -11,8 +11,23 @@ describe("CORS origin policy", () => {
     const app = new Hono();
     app.use("/api/*", createCorsMiddleware(origin));
     app.get("/api/example", (c) => c.json({ ok: true }));
+    app.get("/api/public/example", (c) => c.json({ ok: true }));
     return app;
   }
+
+  it("opens only the public embed prefix to every origin", async () => {
+    const server = app("https://tsundo.example");
+    const embed = await server.request(
+      "https://tsundo.example/api/public/example",
+      { headers: { origin: "https://someone.example" } },
+    );
+    const privateRoute = await server.request(
+      "https://tsundo.example/api/example",
+      { headers: { origin: "https://someone.example" } },
+    );
+    expect(embed.headers.get("access-control-allow-origin")).toBe("*");
+    expect(privateRoute.headers.get("access-control-allow-origin")).toBeNull();
+  });
 
   it("defaults to the request's exact origin and never emits a wildcard", async () => {
     const server = app();

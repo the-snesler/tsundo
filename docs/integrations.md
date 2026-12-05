@@ -57,6 +57,49 @@ past week, up to twenty-five per medium per pass. Cards within thirty days of
 release refresh daily, so moved dates reach the feed and reminders without
 opening the app.
 
+## Public logbook feed
+
+To show your logbook on another site, create a feed URL under Settings →
+Public logbook feed. It is off until you do. `GET /api/public/logbook/<token>`
+returns the same entries as the Logbook screen, newest first: completions,
+plus each show's episodes collapsed into one entry per day.
+
+```json
+{
+  "entries": [
+    {
+      "id": "episodes:tv:1396:2026-03-02",
+      "kind": "episodes",
+      "mediaType": "tv",
+      "title": "Breaking Bad",
+      "date": "2026-03-02",
+      "at": "2026-03-02T21:00:00.000Z",
+      "coverUrl": "https://image.tmdb.org/t/p/w342/abc.jpg",
+      "rating": 4.5,
+      "episodes": "S1E1–E2",
+      "episodeCount": 2
+    }
+  ]
+}
+```
+
+- `date` is the day in the `tz` query parameter (an IANA zone such as
+  `America/New_York`, default `UTC`), which also decides how episodes group
+  into days. `at` is the UTC instant when the time is known, else `null`.
+- `coverUrl` points at the upstream CDN (IGDB, TMDB or Goodreads), so images
+  never load from your Tsundo server. `rating` is in half-stars from 0.5 to 5,
+  or `null`.
+- `limit` (1–200, default 50) and `type` (`game`, `movie`, `tv` or `book`)
+  narrow the list.
+
+Any origin may fetch the feed, so a browser can call it directly. Titles and
+covers come from cached card metadata; a title whose card was never fetched
+appears as "Untitled game" (or movie, show, book) until the app opens it.
+Responses may be cached for five minutes, so generating a replacement URL or
+revoking it takes up to five minutes to stop the old one. Anyone who reads
+your site's source can see the URL. Fetch it from your site's build step or
+server instead if you want to keep it hidden.
+
 ## Apprise reminders
 
 Run an [Apprise API server](https://appriseit.com/api/) reachable from Tsundo's
