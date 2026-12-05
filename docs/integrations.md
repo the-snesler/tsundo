@@ -75,6 +75,7 @@ plus each show's episodes collapsed into one entry per day.
       "date": "2026-03-02",
       "at": "2026-03-02T21:00:00.000Z",
       "coverUrl": "https://image.tmdb.org/t/p/w342/abc.jpg",
+      "url": "https://www.themoviedb.org/tv/1396",
       "rating": 4.5,
       "episodes": "S1E1–E2",
       "episodeCount": 2
@@ -89,6 +90,9 @@ plus each show's episodes collapsed into one entry per day.
 - `coverUrl` points at the upstream CDN (IGDB, TMDB or Goodreads), so images
   never load from your Tsundo server. `rating` is in half-stars from 0.5 to 5,
   or `null`.
+- `url` links to the title's page on IGDB, TMDB or Goodreads, the same
+  pages the app's detail screens link to. It is `null` only for a game whose
+  IGDB slug isn't cached yet.
 - `limit` (1–200, default 50) and `type` (`game`, `movie`, `tv` or `book`)
   narrow the list.
 
