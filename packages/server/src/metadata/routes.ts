@@ -93,15 +93,27 @@ export function registerMetadataRoutes<
 
     const missingIds = ids.filter((id) => !cachedById.has(id));
     if (missingIds.length > 0) {
-      const fetched = await collection.fetchMissingCards(database, missingIds);
-      for (const card of fetched) {
-        cachedById.set(collection.cardId(card), card);
+      try {
+        const fetched = await collection.fetchMissingCards(
+          database,
+          missingIds,
+        );
+        for (const card of fetched) {
+          cachedById.set(collection.cardId(card), card);
+        }
+      } catch (error) {
+        console.error(
+          `[metadata] ${basePath} refresh failed; serving cached cards:`,
+          error instanceof Error ? error.message : error,
+        );
       }
     }
 
+    // A stale row beats no card: ids the refresh couldn't fetch (upstream
+    // down, rate-limited, or the id removed upstream) keep their last copy.
     const results: TCard[] = [];
     for (const id of ids) {
-      const card = cachedById.get(id);
+      const card = cachedById.get(id) ?? cachedRows.get(id)?.card;
       if (card) results.push(card);
     }
     return c.json(await withCoverHashes(database, results, cardCoverKey, true));
@@ -114,32 +126,44 @@ export function registerMetadataRoutes<
       return c.json({ error: "invalid id" }, 400);
     }
 
-    const cached = await detail.fetchCached(database, key);
-    if (
-      cached &&
-      cached.detailFetchedAt !== null &&
-      isFresh(cached.detail, cached.detailFetchedAt, Date.now())
-    ) {
+    const respond = async (found: TDetail) => {
       const [withHash] = await withCoverHashes(
         database,
-        [cached.detail],
+        [found],
         cardCoverKey,
         true,
       );
       return c.json(withHash);
+    };
+
+    const cached = await detail.fetchCached(database, key);
+    // A card-only row has no detail tier to serve or fall back on.
+    const stale =
+      cached && cached.detailFetchedAt !== null
+        ? { detail: cached.detail, fetchedAt: cached.detailFetchedAt }
+        : null;
+    if (stale && isFresh(stale.detail, stale.fetchedAt, Date.now())) {
+      return respond(stale.detail);
     }
 
-    const fetched = await detail.fetchFromSource(key);
+    let fetched: TDetail | null;
+    try {
+      fetched = await detail.fetchFromSource(key);
+    } catch (error) {
+      if (!stale) throw error;
+      console.error(
+        `[metadata] ${basePath} detail refresh failed; serving cached detail:`,
+        error instanceof Error ? error.message : error,
+      );
+      return respond(stale.detail);
+    }
     if (!fetched) {
-      return c.json({ error: "not found" }, 404);
+      // Removed upstream: keep showing the last copy we have.
+      return stale
+        ? respond(stale.detail)
+        : c.json({ error: "not found" }, 404);
     }
     await detail.upsert(database, fetched);
-    const [withHash] = await withCoverHashes(
-      database,
-      [fetched],
-      cardCoverKey,
-      true,
-    );
-    return c.json(withHash);
+    return respond(fetched);
   });
 }

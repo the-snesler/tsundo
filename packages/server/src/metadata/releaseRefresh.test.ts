@@ -6,6 +6,7 @@ import { runMigrations } from "../db/migrations.js";
 import type { Database } from "../db/types.js";
 import { libraryItemDocToRow } from "../sync/row.js";
 import type { CachedCard, MetadataCollection } from "./collection.js";
+import { fetchEach } from "./fetchEach.js";
 import {
   MAX_REFRESH_PER_MEDIUM,
   runReleaseRefreshCycle,
@@ -125,13 +126,16 @@ describe("release refresh cycle", () => {
     expect(fetch.mock.calls[0]![0]).toEqual([5, 1, 3]);
   });
 
-  it("bounds a pass and isolates ids that fail upstream", async () => {
+  it("bounds a pass and skips ids that fail upstream", async () => {
     const total = MAX_REFRESH_PER_MEDIUM + 5;
     for (let id = 1; id <= total; id++) await own("book", id);
-    const fetch = vi.fn(async (ids: number[]) => {
-      if (ids.includes(2)) throw new Error("not found");
-      return ids.map((id) => ({ id, day: null }));
-    });
+    // Real collections isolate per-id failures with fetchEach.
+    const fetch = vi.fn((ids: number[]) =>
+      fetchEach(ids, async (id) => {
+        if (id === 2) throw new Error("not found");
+        return { id, day: null };
+      }),
+    );
     const medium = watchMedium("book", fakeCollection(new Map(), fetch));
 
     expect(await medium.refresh(database, [1, 2, 3], now)).toBe(2);

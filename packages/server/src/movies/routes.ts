@@ -16,6 +16,7 @@ import {
 } from "../tmdb/client.js";
 import { tmdbCoverKey } from "../covers/coverKeys.js";
 import type { CachedCard, MetadataCollection } from "../metadata/collection.js";
+import { fetchEach } from "../metadata/fetchEach.js";
 import { registerMetadataRoutes } from "../metadata/routes.js";
 
 function metadataRowToDto(row: MovieMetadataTable): MovieMetadata {
@@ -180,9 +181,7 @@ export const moviesMetadataCollection: MetadataCollection<
   async fetchMissingCards(database, missingIds) {
     // TMDB has no batch-by-id endpoint; fan the missing ids out through
     // the client's throttle queue.
-    const fetched = await Promise.all(
-      missingIds.map((id) => fetchMovieCard(id)),
-    );
+    const fetched = await fetchEach(missingIds, fetchMovieCard);
     const cards: MovieMetadata[] = [];
     for (const metadata of fetched) {
       const row = await upsertMetadata(database, metadata);

@@ -61,6 +61,32 @@ describe("GET /api/people/by-id/:id", () => {
     expect(((await res.json()) as PersonDetail).name).toBe("Bryan Cranston");
   });
 
+  it("serves a stale row when TMDB fails or no longer has the person", async () => {
+    await database
+      .insertInto("person_metadata")
+      .values({
+        tmdb_id: 17419,
+        name: "Old",
+        detail: JSON.stringify({ ...person, name: "Old" }),
+        fetched_at: 0,
+      })
+      .execute();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const fetchPerson of [
+      async () => {
+        throw new Error("TMDB request failed: 503");
+      },
+      async () => null,
+    ]) {
+      const app = new Hono();
+      registerPeopleRoutes(app, database, fetchPerson);
+      const res = await app.request("/api/people/by-id/17419");
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as PersonDetail).name).toBe("Old");
+    }
+    logged.mockRestore();
+  });
+
   it("returns 400 for bad ids and 404 for unknown people", async () => {
     const app = new Hono();
     registerPeopleRoutes(app, database, async () => null);
