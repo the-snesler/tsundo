@@ -30,12 +30,27 @@ export function registerPeopleRoutes(
       .select(["detail", "fetched_at"])
       .where("tmdb_id", "=", id)
       .executeTakeFirst();
-    if (cached && cached.fetched_at >= Date.now() - METADATA_TTL_MS) {
-      return c.json(JSON.parse(cached.detail) as PersonDetail);
+    const stale = cached ? (JSON.parse(cached.detail) as PersonDetail) : null;
+    if (stale && cached && cached.fetched_at >= Date.now() - METADATA_TTL_MS) {
+      return c.json(stale);
     }
 
-    const person = await fetchPerson(id);
-    if (!person) return c.json({ error: "not found" }, 404);
+    // Like the metadata routes: an upstream failure or a person TMDB no
+    // longer has falls back to the last cached copy.
+    let person: PersonDetail | null;
+    try {
+      person = await fetchPerson(id);
+    } catch (error) {
+      if (!stale) throw error;
+      console.error(
+        `[metadata] /api/people refresh failed; serving cached person:`,
+        error instanceof Error ? error.message : error,
+      );
+      return c.json(stale);
+    }
+    if (!person) {
+      return stale ? c.json(stale) : c.json({ error: "not found" }, 404);
+    }
 
     const row = {
       tmdb_id: person.tmdbId,

@@ -16,6 +16,7 @@ import type { Database, TvMetadataTable } from "../db/types.js";
 import { fetchTvCard, fetchTvDetail, searchTv } from "../tmdb/client.js";
 import { tmdbCoverKey } from "../covers/coverKeys.js";
 import type { CachedCard, MetadataCollection } from "../metadata/collection.js";
+import { fetchEach } from "../metadata/fetchEach.js";
 import { parseIds, registerMetadataRoutes } from "../metadata/routes.js";
 import { isIsoDay, nextEpisodeExpired, scheduleForShow } from "./schedule.js";
 
@@ -232,7 +233,7 @@ export const tvMetadataCollection: MetadataCollection<
   async fetchMissingCards(database, missingIds) {
     // TMDB has no batch-by-id endpoint; fan the missing ids out through
     // the client's throttle queue.
-    const fetched = await Promise.all(missingIds.map((id) => fetchTvCard(id)));
+    const fetched = await fetchEach(missingIds, fetchTvCard);
     const cards: TvMetadata[] = [];
     for (const metadata of fetched) {
       const row = await upsertMetadata(database, metadata);

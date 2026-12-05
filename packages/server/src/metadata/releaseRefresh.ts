@@ -75,10 +75,9 @@ export function watchMedium<TCard, TDetail extends TCard, TKey>(
 }
 
 /**
- * Refetches `ids` through the collection's normal cache-fill path. One bad
- * id (e.g. removed upstream) must not block the others: on a batch failure,
- * retry individually and skip whatever still fails (a later pass retries).
- * Throws only when every id fails, i.e. the medium itself is unreachable.
+ * Refetches `ids` through the collection's normal cache-fill path, which
+ * already isolates bad ids (e.g. removed upstream): they are skipped and a
+ * later pass retries them. Throws only when the medium itself is unreachable.
  */
 export async function refreshCards<TCard, TDetail extends TCard, TKey>(
   database: Kysely<Database>,
@@ -86,22 +85,7 @@ export async function refreshCards<TCard, TDetail extends TCard, TKey>(
   ids: number[],
 ): Promise<number> {
   if (ids.length === 0) return 0;
-  try {
-    return (await collection.fetchMissingCards(database, ids)).length;
-  } catch (batchError) {
-    let refreshed = 0;
-    let failures = 0;
-    for (const id of ids) {
-      try {
-        refreshed += (await collection.fetchMissingCards(database, [id]))
-          .length;
-      } catch {
-        failures += 1;
-      }
-    }
-    if (failures === ids.length) throw batchError;
-    return refreshed;
-  }
+  return (await collection.fetchMissingCards(database, ids)).length;
 }
 
 /** One bounded pass over every medium. Returns the media that failed

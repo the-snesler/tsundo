@@ -129,7 +129,11 @@ Server-side, each `<medium>/routes.ts` treats a cached row as stale after
 `metadata/freshness.ts` refreshes a row daily in the 30 days before one
 and once after it passes. Card and detail freshness are tracked
 independently (`fetched_at` vs. `detail_fetched_at`), so a card-only row
-backfills its detail columns in place on first detail view. TV detail is the
+backfills its detail columns in place on first detail view. A stale row is
+refetched inline (not stale-while-revalidate), but if that refetch fails or
+upstream no longer has the id, the route serves the stale row instead of an
+error. Card batches look ids up one by one (`metadata/fetchEach.ts`), so one
+bad id never sinks the rest; people pages fall back the same way. TV detail is the
 expensive one: show + aggregate_credits/videos appends + `content_ratings` +
 one `/tv/{id}/season/{n}` call per season (specials = season 0), all cached
 into `tv_metadata.seasons` as the episode catalog. The TV card also carries

@@ -77,7 +77,13 @@ export interface MetadataCollection<
     ids: number[],
   ): Promise<Map<number, CachedCard<TCard>>>;
 
-  /** Fetches every missing id from upstream and upserts it into the cache. */
+  /**
+   * Fetches every missing id from upstream and upserts it into the cache.
+   * Ids that fail or that upstream no longer knows are left out of the
+   * result rather than failing the batch (see `fetchEach`); it throws only
+   * when the source itself is unreachable. The registrar serves the stale
+   * cached row for any id left out.
+   */
   fetchMissingCards(
     database: Kysely<Database>,
     missingIds: number[],
@@ -99,7 +105,8 @@ export interface DetailRoute<TDetail, TDetailKey = number> {
     database: Kysely<Database>,
     key: TDetailKey,
   ): Promise<CachedDetail<TDetail> | null>;
-  /** Upstream detail fetch; null signals not-found (-> 404). */
+  /** Upstream detail fetch; null signals not-found. Either a null or a
+   *  throw falls back to the cached detail when one exists, else 404 / 500. */
   fetchFromSource(key: TDetailKey): Promise<TDetail | null>;
   /** Persists a freshly fetched detail into the cache. */
   upsert(database: Kysely<Database>, detail: TDetail): Promise<unknown>;

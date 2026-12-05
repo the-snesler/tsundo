@@ -11,6 +11,7 @@ import type { BookMetadataTable, Database } from "../db/types.js";
 import { fetchBookByLegacyId, searchBooks } from "../goodreads/client.js";
 import { goodreadsCoverKey } from "../covers/coverKeys.js";
 import type { CachedCard, MetadataCollection } from "../metadata/collection.js";
+import { fetchEach } from "../metadata/fetchEach.js";
 import { registerMetadataRoutes } from "../metadata/routes.js";
 
 function metadataRowToDto(row: BookMetadataTable): BookMetadata {
@@ -151,12 +152,9 @@ export const booksMetadataCollection: MetadataCollection<
     // Goodreads has no batch-by-id endpoint; the client's shared throttle
     // already serializes outbound calls, so fan every miss out concurrently
     // and let the throttle queue them.
-    const fetched = await Promise.all(
-      missingIds.map((id) => fetchBookByLegacyId(id)),
-    );
+    const fetched = await fetchEach(missingIds, fetchBookByLegacyId);
     const cards: BookMetadata[] = [];
     for (const detail of fetched) {
-      if (!detail) continue;
       const row = await upsertDetail(database, detail);
       cards.push(metadataRowToDto(row));
     }
