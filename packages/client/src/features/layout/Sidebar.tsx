@@ -51,7 +51,7 @@ export function Sidebar({
         />
       ) : null}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex h-full w-60 shrink-0 flex-col border-r border-divider bg-sidebar transition-transform duration-300 ease-out md:static md:z-auto md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-full w-60 shrink-0 flex-col border-r border-divider bg-sidebar transition-transform duration-300 ease-out md:sticky md:top-0 md:z-auto md:h-dvh md:translate-x-0 ${
           open ? "translate-x-0" : "-translate-x-full"
         }`}
       >

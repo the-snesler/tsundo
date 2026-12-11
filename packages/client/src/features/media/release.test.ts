@@ -63,6 +63,17 @@ describe("release state", () => {
     ).toEqual({ kind: "released" });
   });
 
+  it("treats a loaded game card with no date as TBA", () => {
+    const dateless = {
+      id: "game:2",
+      firstReleaseDate: null,
+      platformReleaseDates: [],
+    } as unknown as GameCardDoc;
+    expect(releaseState(noPlatforms, dateless, "2026-11-06")).toEqual({
+      kind: "tba",
+    });
+  });
+
   it("never files a title away when its metadata is missing", () => {
     expect(releaseState(noPlatforms, undefined, "2026-11-06")).toEqual({
       kind: "released",

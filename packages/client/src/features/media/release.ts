@@ -9,10 +9,12 @@ const UNAIRED_TV_STATUSES = new Set(["Planned", "In Production", "Pilot"]);
  * Where a title stands relative to `today`:
  *
  * - `upcoming` — a known release day after today;
- * - `tba` — known to be unreleased, with no date yet (a TV show TMDB lists
- *   as planned or in production);
- * - `released` — out already, *or* no date is known. Missing metadata never
- *   marks a title unreleased, so it can't be filed away by mistake.
+ * - `tba` — treated as unreleased with no date yet: any loaded game card
+ *   without a release date, or a TV show TMDB lists as planned or in
+ *   production;
+ * - `released` — out already, or no date is known for a movie, show or
+ *   book. A missing or not-yet-loaded card never marks a title unreleased,
+ *   so it can't be filed away by mistake.
  */
 export type ReleaseState =
   { kind: "released" } | { kind: "upcoming"; date: string } | { kind: "tba" };
@@ -58,6 +60,10 @@ export function releaseState(
   const date = itemReleaseDate(item, card);
   if (date)
     return date > today ? { kind: "upcoming", date } : { kind: "released" };
+  // A loaded game card with no date is an announced, undated game (IGDB
+  // lists its releases as TBD). Unreleased only reshuffles the Planned
+  // shelf, so the odd old title IGDB never dated is a mild misfile.
+  if (card && "firstReleaseDate" in card) return { kind: "tba" };
   if (
     card &&
     "numberOfEpisodes" in card &&
@@ -67,8 +73,4 @@ export function releaseState(
     return { kind: "tba" };
   }
   return { kind: "released" };
-}
-
-export function isUnreleased(state: ReleaseState): boolean {
-  return state.kind !== "released";
 }

@@ -2,6 +2,7 @@ import type { LibraryItem, MediaType } from "@tsundo/shared";
 import { describe, expect, it } from "vitest";
 import type { BookCardDoc } from "../../db/bookCards";
 import type { CardMeta } from "../../db/cardCache";
+import type { GameCardDoc } from "../../db/gameCards";
 import type { MovieCardDoc } from "../../db/movieCards";
 import { rankRecommendations } from "./ranking";
 
@@ -178,6 +179,27 @@ describe("shelf recommendations", () => {
         (pick) => pick.item.id,
       ),
     ).toEqual(["movie:2", "movie:3"]);
+  });
+
+  it("still recommends a game IGDB never dated", () => {
+    const cards = new Map<string, CardMeta>([
+      [
+        "game:1",
+        {
+          id: "game:1",
+          name: "Game 1",
+          firstReleaseDate: null,
+          platformReleaseDates: [],
+          genres: [],
+          platforms: [],
+        } as unknown as GameCardDoc,
+      ],
+    ]);
+    expect(
+      rankRecommendations([item("game:1")], cards, { today }).map(
+        (pick) => pick.item.id,
+      ),
+    ).toEqual(["game:1"]);
   });
 
   it("does not invent titles for missing card metadata", () => {

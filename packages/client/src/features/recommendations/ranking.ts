@@ -1,6 +1,6 @@
 import type { LibraryItem, MediaType } from "@tsundo/shared";
 import type { CardMeta } from "../../db/cardCache";
-import { isUnreleased, releaseState } from "../media/release";
+import { releaseState } from "../media/release";
 
 export interface Recommendation<TItem extends LibraryItem = LibraryItem> {
   item: TItem;
@@ -81,7 +81,14 @@ export function rankRecommendations<TItem extends LibraryItem>(
     if (mediaType && item.mediaType !== mediaType) continue;
     const card = cards.get(item.id);
     if (!card) continue;
-    if (isUnreleased(releaseState(item, card, today))) continue;
+    // Dateless games count as TBA on the shelf, but they are usually old
+    // titles IGDB never dated, so only genuinely unreleased titles are skipped.
+    const release = releaseState(item, card, today);
+    if (
+      release.kind === "upcoming" ||
+      (release.kind === "tba" && item.mediaType === "tv")
+    )
+      continue;
 
     const matches = features(item.mediaType, card)
       .map((feature) => {

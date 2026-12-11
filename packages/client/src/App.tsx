@@ -15,7 +15,6 @@ import { AuthScreen } from "./AuthScreen";
 import { getDatabase, type TsundoDatabase } from "./db/database";
 import { startReplication, stopReplication } from "./db/replication";
 import IconMenu2 from "~icons/tabler/menu-2";
-import { ScrollContainerContext } from "./components/virtualList";
 import { Sidebar } from "./features/layout/Sidebar";
 import { getSettings } from "./settings";
 
@@ -152,7 +151,6 @@ function BrowsingApp({
   );
   const [loadError, setLoadError] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
-  const [mainEl, setMainEl] = useState<HTMLElement | null>(null);
   const location = useLocation();
 
   useEffect(() => {
@@ -217,8 +215,10 @@ function BrowsingApp({
     return <Navigate to="/" replace />;
 
   return (
-    <div className="flex h-full flex-col md:flex-row">
-      <div className="flex items-center gap-3 border-b border-divider bg-sidebar px-4 py-3 md:hidden">
+    // The document scrolls, not <main>, so react-router's <ScrollRestoration />
+    // restores positions on back/forward; the sidebar and phone header stick.
+    <div className="flex min-h-full flex-col md:flex-row">
+      <div className="sticky top-0 z-30 flex items-center gap-3 border-b border-divider bg-sidebar px-4 py-3 md:hidden">
         <button
           type="button"
           onClick={() => setNavOpen(true)}
@@ -239,23 +239,19 @@ function BrowsingApp({
         open={navOpen}
         onClose={() => setNavOpen(false)}
       />
-      <main
-        ref={setMainEl}
-        className="room-light min-h-0 min-w-0 flex-1 overflow-y-auto"
-      >
-        <ScrollContainerContext.Provider value={mainEl}>
-          <Outlet
-            context={
-              {
-                db,
-                settings,
-                setSettings,
-                authenticated,
-                requestLogin,
-              } satisfies AppOutletContext
-            }
-          />
-        </ScrollContainerContext.Provider>
+      {/* A grid, so pages' `min-h-full` resolves against the stretched row. */}
+      <main className="room-light grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)]">
+        <Outlet
+          context={
+            {
+              db,
+              settings,
+              setSettings,
+              authenticated,
+              requestLogin,
+            } satisfies AppOutletContext
+          }
+        />
       </main>
     </div>
   );

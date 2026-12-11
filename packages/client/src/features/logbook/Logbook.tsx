@@ -6,7 +6,7 @@ import { Link, useOutletContext, useSearchParams } from "react-router";
 import type { AppOutletContext } from "../../App";
 import { StaticStars } from "../../components/StaticStars";
 import { TruncatedText } from "../../components/Tooltip";
-import { useContainerVirtualizer } from "../../components/virtualList";
+import { useWindowListVirtualizer } from "../../components/virtualList";
 import type { GameCardDoc } from "../../db/gameCards";
 import { refreshCardCaches } from "../../db/refreshCards";
 import { GameCover } from "../games/GameCover";
@@ -214,7 +214,7 @@ function LogbookList({
   type: MediaType | null;
 }) {
   const rows = useMemo(() => feedRows(entries), [entries]);
-  const { virtualizer, listRef, scrollMargin } = useContainerVirtualizer({
+  const { virtualizer, listRef, scrollMargin } = useWindowListVirtualizer({
     count: rows.length,
     estimateSize: (index) => estimateRowSize(rows[index]),
     getItemKey: (index) => rows[index].key,
