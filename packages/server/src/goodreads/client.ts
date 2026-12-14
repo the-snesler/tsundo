@@ -8,7 +8,7 @@ const GRAPHQL_URL =
 /**
  * liberated from Goodreads _app JS chunk and also Grimmory.
  */
-const DEFAULT_APPSYNC_KEY = "da2-d2fyuybwsbf3poyquvbp2mbiwu";
+const DEFAULT_APPSYNC_KEY = "da2-qadjawzt4vafhfci5we3sf65pe";
 
 /**
  * Goodreads' AWS WAF challenges AppSync book queries from non-browser
