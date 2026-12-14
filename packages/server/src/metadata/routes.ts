@@ -7,6 +7,7 @@ import {
 import type { Database } from "../db/types.js";
 import type { MetadataCollection } from "./collection.js";
 import { isCardFresh } from "./freshness.js";
+import { metadataRevalidator, type Revalidator } from "./revalidate.js";
 
 export function parseIds(raw: string): number[] {
   return raw
@@ -19,8 +20,9 @@ export function parseIds(raw: string): number[] {
 
 /**
  * Mounts a medium's search / batch-by-ids / detail-by-key routes against the
- * shared cache-first orchestration: id parsing, TTL freshness checks,
- * ordered batch assembly, invalid-numeric-id 400s, and not-found 404s all
+ * shared cache-first orchestration: id parsing, TTL freshness checks with
+ * stale-while-revalidate background refreshes (`./revalidate.ts`), ordered
+ * batch assembly, invalid-numeric-id 400s, and not-found 404s all
  * live here so every medium (games, movies, tv, books) gets identical HTTP
  * behaviour from a table-specific descriptor.
  */
@@ -56,6 +58,7 @@ export function registerMetadataRoutes<
   app: Hono,
   database: Kysely<Database>,
   collection: MetadataCollection<TCard, TDetail, TDetailKey, TSearch>,
+  revalidator: Revalidator = metadataRevalidator,
 ): void {
   const { basePath, detail } = collection;
   const cardCoverKey = (card: TCard) => collection.coverKey(card);
@@ -86,34 +89,44 @@ export function registerMetadataRoutes<
 
     const now = Date.now();
     const cachedRows = await collection.fetchCachedCards(database, ids);
-    const cachedById = new Map<number, TCard>();
+    const cards = new Map<number, TCard>();
+    const staleIds: number[] = [];
     for (const [id, row] of cachedRows) {
-      if (isFresh(row.card, row.fetchedAt, now)) cachedById.set(id, row.card);
+      cards.set(id, row.card);
+      if (!isFresh(row.card, row.fetchedAt, now)) staleIds.push(id);
     }
 
-    const missingIds = ids.filter((id) => !cachedById.has(id));
+    // Stale-while-revalidate: a stale row is served as it is and refetched
+    // in the background, so a slow upstream (Goodreads paces itself at about
+    // a second per book) never holds up the response. The new copy reaches
+    // the client on its next refresh.
+    revalidator.refresh(
+      `${basePath} cards`,
+      staleIds,
+      (id) => `${basePath}/card/${id}`,
+      (stale) => collection.fetchMissingCards(database, stale),
+    );
+
+    // Ids with no row at all have nothing to serve, so they wait.
+    const missingIds = ids.filter((id) => !cards.has(id));
     if (missingIds.length > 0) {
       try {
         const fetched = await collection.fetchMissingCards(
           database,
           missingIds,
         );
-        for (const card of fetched) {
-          cachedById.set(collection.cardId(card), card);
-        }
+        for (const card of fetched) cards.set(collection.cardId(card), card);
       } catch (error) {
         console.error(
-          `[metadata] ${basePath} refresh failed; serving cached cards:`,
+          `[metadata] ${basePath} fetch failed; serving cached cards:`,
           error instanceof Error ? error.message : error,
         );
       }
     }
 
-    // A stale row beats no card: ids the refresh couldn't fetch (upstream
-    // down, rate-limited, or the id removed upstream) keep their last copy.
     const results: TCard[] = [];
     for (const id of ids) {
-      const card = cachedById.get(id) ?? cachedRows.get(id)?.card;
+      const card = cards.get(id);
       if (card) results.push(card);
     }
     return c.json(await withCoverHashes(database, results, cardCoverKey, true));
@@ -137,32 +150,26 @@ export function registerMetadataRoutes<
     };
 
     const cached = await detail.fetchCached(database, key);
-    // A card-only row has no detail tier to serve or fall back on.
-    const stale =
-      cached && cached.detailFetchedAt !== null
-        ? { detail: cached.detail, fetchedAt: cached.detailFetchedAt }
-        : null;
-    if (stale && isFresh(stale.detail, stale.fetchedAt, Date.now())) {
-      return respond(stale.detail);
+    // A card-only row has no detail tier yet, so it waits like a miss.
+    if (cached && cached.detailFetchedAt !== null) {
+      if (!isFresh(cached.detail, cached.detailFetchedAt, Date.now())) {
+        // Stale-while-revalidate, as for cards. A failed refetch or one that
+        // finds nothing (removed upstream) leaves the stale copy in place.
+        revalidator.refresh(
+          `${basePath} detail`,
+          [key],
+          (k) => `${basePath}/detail/${String(k)}`,
+          async () => {
+            const fresh = await detail.fetchFromSource(key);
+            if (fresh) await detail.upsert(database, fresh);
+          },
+        );
+      }
+      return respond(cached.detail);
     }
 
-    let fetched: TDetail | null;
-    try {
-      fetched = await detail.fetchFromSource(key);
-    } catch (error) {
-      if (!stale) throw error;
-      console.error(
-        `[metadata] ${basePath} detail refresh failed; serving cached detail:`,
-        error instanceof Error ? error.message : error,
-      );
-      return respond(stale.detail);
-    }
-    if (!fetched) {
-      // Removed upstream: keep showing the last copy we have.
-      return stale
-        ? respond(stale.detail)
-        : c.json({ error: "not found" }, 404);
-    }
+    const fetched = await detail.fetchFromSource(key);
+    if (!fetched) return c.json({ error: "not found" }, 404);
     await detail.upsert(database, fetched);
     return respond(fetched);
   });

@@ -5,6 +5,7 @@ import { Kysely, SqliteDialect } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runMigrations } from "../db/migrations.js";
 import type { Database } from "../db/types.js";
+import { Revalidator } from "../metadata/revalidate.js";
 import { personCredits } from "../tmdb/client.js";
 import { registerPeopleRoutes } from "./routes.js";
 
@@ -45,7 +46,7 @@ describe("GET /api/people/by-id/:id", () => {
     expect(fetchPerson).toHaveBeenCalledTimes(1);
   });
 
-  it("refetches a stale row", async () => {
+  it("serves a stale row at once and refreshes it in the background", async () => {
     await database
       .insertInto("person_metadata")
       .values({
@@ -55,13 +56,22 @@ describe("GET /api/people/by-id/:id", () => {
         fetched_at: 0,
       })
       .execute();
+    const revalidator = new Revalidator();
     const app = new Hono();
-    registerPeopleRoutes(app, database, async () => person);
-    const res = await app.request("/api/people/by-id/17419");
-    expect(((await res.json()) as PersonDetail).name).toBe("Bryan Cranston");
+    registerPeopleRoutes(app, database, async () => person, revalidator);
+    const name = async () =>
+      (
+        (await (
+          await app.request("/api/people/by-id/17419")
+        ).json()) as PersonDetail
+      ).name;
+
+    expect(await name()).toBe("Old");
+    await revalidator.idle();
+    expect(await name()).toBe("Bryan Cranston");
   });
 
-  it("serves a stale row when TMDB fails or no longer has the person", async () => {
+  it("keeps the stale row when TMDB fails or no longer has the person", async () => {
     await database
       .insertInto("person_metadata")
       .values({
@@ -78,11 +88,15 @@ describe("GET /api/people/by-id/:id", () => {
       },
       async () => null,
     ]) {
+      const revalidator = new Revalidator();
       const app = new Hono();
-      registerPeopleRoutes(app, database, fetchPerson);
-      const res = await app.request("/api/people/by-id/17419");
-      expect(res.status).toBe(200);
-      expect(((await res.json()) as PersonDetail).name).toBe("Old");
+      registerPeopleRoutes(app, database, fetchPerson, revalidator);
+      for (let pass = 0; pass < 2; pass++) {
+        const res = await app.request("/api/people/by-id/17419");
+        expect(res.status).toBe(200);
+        expect(((await res.json()) as PersonDetail).name).toBe("Old");
+        await revalidator.idle();
+      }
     }
     logged.mockRestore();
   });

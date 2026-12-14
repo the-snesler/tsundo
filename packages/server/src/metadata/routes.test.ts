@@ -6,6 +6,7 @@ import { runMigrations } from "../db/migrations.js";
 import type { Database } from "../db/types.js";
 import type { CachedCard, MetadataCollection } from "./collection.js";
 import { fetchEach } from "./fetchEach.js";
+import { Revalidator } from "./revalidate.js";
 import { registerMetadataRoutes } from "./routes.js";
 
 interface FakeCard {
@@ -17,11 +18,14 @@ const now = Date.now();
 const FRESH = now;
 const STALE = 0;
 
-/** Ids upstream rejects; `down` makes every lookup throw. */
+/** Ids upstream rejects or no longer has; `down` makes every lookup throw;
+ *  `gate`, when set, holds every lookup until it resolves. */
 interface Upstream {
   failing: Set<number>;
   removed: Set<number>;
   down: boolean;
+  gate: Promise<void> | null;
+  calls: number[];
 }
 
 function fakeCollection(
@@ -29,6 +33,8 @@ function fakeCollection(
   upstream: Upstream,
 ): MetadataCollection<FakeCard, FakeCard> {
   const fetchOne = async (id: number): Promise<FakeCard | null> => {
+    upstream.calls.push(id);
+    if (upstream.gate) await upstream.gate;
     if (upstream.down || upstream.failing.has(id)) {
       throw new Error(`upstream failed for ${id}`);
     }
@@ -69,15 +75,24 @@ function cached(id: number, fetchedAt: number): [number, CachedCard<FakeCard>] {
 
 let database: Kysely<Database>;
 let upstream: Upstream;
+let revalidator: Revalidator;
 beforeEach(async () => {
   database = new Kysely<Database>({
     dialect: new SqliteDialect({ database: new BetterSqlite3(":memory:") }),
   });
   await runMigrations(database);
-  upstream = { failing: new Set(), removed: new Set(), down: false };
+  upstream = {
+    failing: new Set(),
+    removed: new Set(),
+    down: false,
+    gate: null,
+    calls: [],
+  };
+  revalidator = new Revalidator();
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(async () => {
+  await revalidator.idle();
   vi.restoreAllMocks();
   await database.destroy();
 });
@@ -88,6 +103,7 @@ function appWith(rows: [number, CachedCard<FakeCard>][]): Hono {
     app,
     database,
     fakeCollection(new Map(rows), upstream),
+    revalidator,
   );
   return app;
 }
@@ -98,20 +114,53 @@ async function titles(app: Hono, path: string): Promise<string[]> {
   return ((await res.json()) as FakeCard[]).map((card) => card.title);
 }
 
+async function title(app: Hono, path: string): Promise<string> {
+  const res = await app.request(path);
+  expect(res.status).toBe(200);
+  return ((await res.json()) as FakeCard).title;
+}
+
 describe("GET /api/<medium>?ids=", () => {
-  it("refreshes stale rows and keeps a failing id from sinking the batch", async () => {
+  it("serves stale rows at once and refreshes them in the background", async () => {
     upstream.failing.add(2);
     upstream.removed.add(3);
-    const app = appWith([cached(1, STALE), cached(2, STALE), cached(3, STALE)]);
-    expect(await titles(app, "/api/fake?ids=1,2,3,4")).toEqual([
+    const app = appWith([
+      cached(1, STALE),
+      cached(2, STALE),
+      cached(3, STALE),
+      cached(5, FRESH),
+    ]);
+    expect(await titles(app, "/api/fake?ids=1,2,3,4,5")).toEqual([
+      "Old 1",
+      "Old 2",
+      "Old 3",
+      "New 4",
+      "Old 5",
+    ]);
+    await revalidator.idle();
+    // A failed or not-found refresh keeps the stale copy.
+    expect(await titles(app, "/api/fake?ids=1,2,3,4,5")).toEqual([
       "New 1",
       "Old 2",
       "Old 3",
       "New 4",
+      "Old 5",
     ]);
   });
 
-  it("serves fresh and stale rows when upstream is down", async () => {
+  it("never waits on a stale refresh, and runs each one once at a time", async () => {
+    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
+    upstream.gate = gate;
+    const app = appWith([cached(1, STALE), cached(2, STALE)]);
+    expect(await titles(app, "/api/fake?ids=1,2")).toEqual(["Old 1", "Old 2"]);
+    expect(await titles(app, "/api/fake?ids=1,2")).toEqual(["Old 1", "Old 2"]);
+    expect(upstream.calls).toEqual([1, 2]);
+    open();
+    await revalidator.idle();
+    expect(await titles(app, "/api/fake?ids=1,2")).toEqual(["New 1", "New 2"]);
+  });
+
+  it("skips ids it can't fetch when there is no row to serve", async () => {
     upstream.down = true;
     const app = appWith([cached(1, FRESH), cached(2, STALE)]);
     expect(await titles(app, "/api/fake?ids=1,2,3")).toEqual([
@@ -122,22 +171,25 @@ describe("GET /api/<medium>?ids=", () => {
 });
 
 describe("GET /api/<medium>/by-id/:id", () => {
-  it("serves the stale detail when the refetch throws or finds nothing", async () => {
-    upstream.failing.add(1);
-    upstream.removed.add(2);
-    const app = appWith([cached(1, STALE), cached(2, STALE)]);
-    for (const id of [1, 2]) {
-      const res = await app.request(`/api/fake/by-id/${id}`);
-      expect(res.status).toBe(200);
-      expect(((await res.json()) as FakeCard).title).toBe(`Old ${id}`);
+  it("serves a stale detail at once and refreshes it in the background", async () => {
+    upstream.failing.add(2);
+    upstream.removed.add(3);
+    const app = appWith([cached(1, STALE), cached(2, STALE), cached(3, STALE)]);
+    for (const id of [1, 2, 3]) {
+      expect(await title(app, `/api/fake/by-id/${id}`)).toBe(`Old ${id}`);
     }
+    await revalidator.idle();
+    expect(await title(app, "/api/fake/by-id/1")).toBe("New 1");
+    expect(await title(app, "/api/fake/by-id/2")).toBe("Old 2");
+    expect(await title(app, "/api/fake/by-id/3")).toBe("Old 3");
   });
 
-  it("still fails without a cached detail to fall back on", async () => {
+  it("waits for upstream when there is no cached detail", async () => {
     upstream.failing.add(1);
     upstream.removed.add(2);
     const app = appWith([]);
     expect((await app.request("/api/fake/by-id/1")).status).toBe(500);
     expect((await app.request("/api/fake/by-id/2")).status).toBe(404);
+    expect(await title(app, "/api/fake/by-id/3")).toBe("New 3");
   });
 });
