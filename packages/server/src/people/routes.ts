@@ -4,6 +4,10 @@ import type { Kysely } from "kysely";
 import { db as defaultDb } from "../db/index.js";
 import type { Database } from "../db/types.js";
 import { METADATA_TTL_MS } from "../metadata/freshness.js";
+import {
+  metadataRevalidator,
+  type Revalidator,
+} from "../metadata/revalidate.js";
 import { fetchPersonDetail } from "../tmdb/client.js";
 
 type FetchPerson = (id: number) => Promise<PersonDetail | null>;
@@ -18,6 +22,7 @@ export function registerPeopleRoutes(
   app: Hono,
   database: Kysely<Database> = defaultDb,
   fetchPerson: FetchPerson = fetchPersonDetail,
+  revalidator: Revalidator = metadataRevalidator,
 ): void {
   app.get("/api/people/by-id/:id", async (c) => {
     const id = Number(c.req.param("id"));
@@ -30,45 +35,50 @@ export function registerPeopleRoutes(
       .select(["detail", "fetched_at"])
       .where("tmdb_id", "=", id)
       .executeTakeFirst();
-    const stale = cached ? (JSON.parse(cached.detail) as PersonDetail) : null;
-    if (stale && cached && cached.fetched_at >= Date.now() - METADATA_TTL_MS) {
-      return c.json(stale);
+    if (cached) {
+      // Stale-while-revalidate, like the metadata routes: a stale person is
+      // served as is and refetched in the background. A failed refetch or a
+      // person TMDB no longer has leaves the stale copy in place.
+      if (cached.fetched_at < Date.now() - METADATA_TTL_MS) {
+        revalidator.refresh(
+          "/api/people",
+          [id],
+          (personId) => `/api/people/${personId}`,
+          async () => {
+            const fresh = await fetchPerson(id);
+            if (fresh) await storePerson(database, fresh);
+          },
+        );
+      }
+      return c.json(JSON.parse(cached.detail) as PersonDetail);
     }
 
-    // Like the metadata routes: an upstream failure or a person TMDB no
-    // longer has falls back to the last cached copy.
-    let person: PersonDetail | null;
-    try {
-      person = await fetchPerson(id);
-    } catch (error) {
-      if (!stale) throw error;
-      console.error(
-        `[metadata] /api/people refresh failed; serving cached person:`,
-        error instanceof Error ? error.message : error,
-      );
-      return c.json(stale);
-    }
-    if (!person) {
-      return stale ? c.json(stale) : c.json({ error: "not found" }, 404);
-    }
-
-    const row = {
-      tmdb_id: person.tmdbId,
-      name: person.name,
-      detail: JSON.stringify(person),
-      fetched_at: Date.now(),
-    };
-    await database
-      .insertInto("person_metadata")
-      .values(row)
-      .onConflict((oc) =>
-        oc.column("tmdb_id").doUpdateSet({
-          name: row.name,
-          detail: row.detail,
-          fetched_at: row.fetched_at,
-        }),
-      )
-      .execute();
+    const person = await fetchPerson(id);
+    if (!person) return c.json({ error: "not found" }, 404);
+    await storePerson(database, person);
     return c.json(person);
   });
+}
+
+async function storePerson(
+  database: Kysely<Database>,
+  person: PersonDetail,
+): Promise<void> {
+  const row = {
+    tmdb_id: person.tmdbId,
+    name: person.name,
+    detail: JSON.stringify(person),
+    fetched_at: Date.now(),
+  };
+  await database
+    .insertInto("person_metadata")
+    .values(row)
+    .onConflict((oc) =>
+      oc.column("tmdb_id").doUpdateSet({
+        name: row.name,
+        detail: row.detail,
+        fetched_at: row.fetched_at,
+      }),
+    )
+    .execute();
 }
