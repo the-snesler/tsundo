@@ -4,6 +4,7 @@ import {
   defaultLogFormat,
   isInstant,
   libraryItemDocSchema,
+  recordItemActivity,
   type ItemStatus,
   type Moment,
   type ReplicatedLibraryItem,
@@ -82,6 +83,29 @@ function mergeWatchedEpisodes(
   return merged;
 }
 
+/**
+ * Records what a server-side write changed in the item's activity, the
+ * same way the client records a local edit, so imported progress, status,
+ * rating and platform changes show on the timeline like manual ones.
+ * Completions and episode watches stay out of the event: the timeline
+ * already places each at the moment it happened.
+ */
+export function recordServerActivity(
+  next: ReplicatedLibraryItem,
+  previous: ReplicatedLibraryItem | null,
+  at: number,
+  source: string,
+): ReplicatedLibraryItem {
+  const doc = { ...next, activity: [...next.activity] };
+  // Unique within the item: `at` is one pass, the count tells apart two
+  // writes to the same item in that pass.
+  const id = `${source}:${at}:${previous?.activity.length ?? 0}`;
+  recordItemActivity(doc, previous ?? undefined, at, id, {
+    omit: ["completions", "watchedEpisodes"],
+  });
+  return doc;
+}
+
 /** Periodic imports are additive: preserve deliberate local edits and tombstones. */
 export function mergeImportedItem(
   incoming: ImportedItem,
@@ -91,7 +115,7 @@ export function mergeImportedItem(
 ): ReplicatedLibraryItem | null {
   if (current?._deleted) return null;
   if (!current) {
-    return libraryItemDocSchema.parse({
+    const created = libraryItemDocSchema.parse({
       id: `${incoming.mediaType}:${incoming.sourceId}`,
       mediaType: incoming.mediaType,
       sourceId: incoming.sourceId,
@@ -111,6 +135,7 @@ export function mergeImportedItem(
       updatedAt: now,
       _deleted: false,
     });
+    return recordServerActivity(created, null, now, "import");
   }
   // Movies and TV never expose "wishlisted"; earlier Trakt imports wrote it
   // anyway, so repair those to the planned status they do expose.
@@ -163,8 +188,11 @@ export function mergeImportedItem(
     );
   }
   if (canonicalDocKey(merged) === canonicalDocKey(current)) return null;
-  return libraryItemDocSchema.parse({
-    ...merged,
-    updatedAt: Math.max(now, current.updatedAt + 1),
-  });
+  const updatedAt = Math.max(now, current.updatedAt + 1);
+  return recordServerActivity(
+    libraryItemDocSchema.parse({ ...merged, updatedAt }),
+    current,
+    updatedAt,
+    "import",
+  );
 }
