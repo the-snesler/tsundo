@@ -98,6 +98,22 @@ describe("recordItemActivity", () => {
       withNotes.activity.find((entry) => entry.id === "notes")?.changes,
     ).toEqual({ notes: "Finished again" });
   });
+  it("leaves omitted fields out of the event", () => {
+    const next = {
+      ...base,
+      status: "finished" as const,
+      completions: ["2026-01-01"],
+    };
+    recordItemActivity(next, base, 100, "import", { omit: ["completions"] });
+    expect(next.activity).toEqual([
+      { id: "import", at: 100, changes: { status: "finished" } },
+    ]);
+    const onlyOmitted = { ...base, completions: ["2026-01-01"] };
+    recordItemActivity(onlyOmitted, base, 100, "none", {
+      omit: ["completions"],
+    });
+    expect(onlyOmitted.activity).toEqual([]);
+  });
   it("records the initial status without logging empty defaults", () => {
     const next = { ...base };
     recordItemActivity(next, undefined, 100, "added");

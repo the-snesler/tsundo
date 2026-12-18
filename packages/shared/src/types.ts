@@ -151,7 +151,8 @@ export interface LibraryItem {
    *  watching it, as a {@link Moment} (`""` = unknown: pre-v6 data, or a
    *  source that only knows it was watched). `{}` for other media types. */
   watchedEpisodes: Record<string, Moment | "">;
-  /** Timestamped user edits, synced with the item. */
+  /** Timestamped edits, synced with the item: the owner's own, plus those
+   *  imports and the server's TV progress pass make. */
   activity: ItemActivity[];
   /** ms epoch */
   addedAt: number;

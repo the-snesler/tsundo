@@ -98,6 +98,7 @@ export type {
 } from "./settings.js";
 
 export { recordItemActivity, mergeActivity } from "./activity.js";
+export type { RecordActivityOptions } from "./activity.js";
 
 export type {
   CalendarSubscriptionSettings,

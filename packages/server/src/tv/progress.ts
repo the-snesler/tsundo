@@ -15,6 +15,7 @@ import type { Database } from "../db/types.js";
 import { isCardFresh } from "../metadata/freshness.js";
 import { refreshCards } from "../metadata/releaseRefresh.js";
 import { libraryItemDocToRow, libraryItemRowToDoc } from "../sync/row.js";
+import { recordServerActivity } from "../imports/merge.js";
 import { emitChange } from "../sync/stream.js";
 import { withCollectionWriteLock } from "../sync/writeQueue.js";
 import { tvMetadataCollection } from "./routes.js";
@@ -213,11 +214,17 @@ export async function runTvProgressPass(
         const decision = decideTvStatus(current, card, today);
         if (!decision) continue;
         if (decision.patch) {
-          const doc = libraryItemDocSchema.parse({
-            ...current,
-            ...decision.patch,
-            updatedAt: Math.max(now, current.updatedAt + 1),
-          });
+          const updatedAt = Math.max(now, current.updatedAt + 1);
+          const doc = recordServerActivity(
+            libraryItemDocSchema.parse({
+              ...current,
+              ...decision.patch,
+              updatedAt,
+            }),
+            current,
+            updatedAt,
+            "tv-progress",
+          );
           const seq = nextRev("library_items");
           const record = libraryItemDocToRow(doc, seq);
           await trx

@@ -27,12 +27,23 @@ export function mergeActivity(
   );
 }
 
-/** Called only for local writes. Replication and migration never invent events. */
+export interface RecordActivityOptions {
+  /** Fields to leave out of the new event. Server-side writers (imports,
+   *  the TV progress pass) omit `completions` and `watchedEpisodes`: those
+   *  carry their own moments, and the timeline already shows each one at
+   *  when it happened rather than when the import noticed it. */
+  omit?: readonly (keyof ActivityChanges)[];
+}
+
+/** Called for local writes and for server writes the owner didn't push
+ *  (imports, the TV progress pass). Replication and migration never invent
+ *  events. */
 export function recordItemActivity(
   next: LibraryItem,
   previous: LibraryItem | undefined,
   at: number,
   id: string,
+  { omit = [] }: RecordActivityOptions = {},
 ): void {
   const previousIds = new Set(previous?.activity.map((event) => event.id));
   const explicitEvents = next.activity.filter(
@@ -70,6 +81,7 @@ export function recordItemActivity(
     if (!next.completions.length) delete changes.completions;
     if (!next.notes) delete changes.notes;
   }
+  for (const field of omit) delete changes[field];
   next.activity = mergeActivity(previous?.activity ?? [], next.activity);
   for (const event of explicitEvents) {
     for (const field of Object.keys(event.changes))

@@ -779,6 +779,59 @@ describe("book import merge", () => {
       ),
     ).toBeNull();
   });
+  it("records imported changes in activity like manual edits", () => {
+    const queued = mergeImportedItem(
+      { ...base, status: "backlogged", progressValue: null },
+      null,
+      1,
+    )!;
+    expect(queued.activity).toEqual([
+      { id: "import:1:0", at: 1, changes: { status: "backlogged" } },
+    ]);
+    const reading = mergeImportedItem(
+      { ...base, status: "active", progressValue: 30 },
+      queued,
+      2,
+    )!;
+    const further = mergeImportedItem(
+      { ...base, status: "active", progressValue: 55 },
+      reading,
+      3,
+    )!;
+    const finished = mergeImportedItem(
+      {
+        ...base,
+        status: "finished",
+        progressValue: 100,
+        completions: ["2026-11-01"],
+      },
+      further,
+      4,
+    )!;
+    expect(
+      finished.activity.map(({ at, changes }) => ({ at, changes })),
+    ).toEqual([
+      { at: 1, changes: { status: "backlogged" } },
+      {
+        at: 2,
+        changes: {
+          status: "active",
+          progressFormat: "percent",
+          progressValue: 30,
+        },
+      },
+      { at: 3, changes: { progressFormat: "percent", progressValue: 55 } },
+      // The completion itself shows on the timeline at its own moment.
+      {
+        at: 4,
+        changes: {
+          status: "finished",
+          progressFormat: "percent",
+          progressValue: 100,
+        },
+      },
+    ]);
+  });
   it("adds reread finishes to existing completion dates", () => {
     const first = mergeImportedItem(
       { ...base, status: "finished", completions: ["2025-01-01"] },
