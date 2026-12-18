@@ -11,6 +11,7 @@ const base: ReplicatedLibraryItem = {
   id: "game:1942",
   mediaType: "game",
   sourceId: "1942",
+  title: "The Witcher 3: Wild Hunt",
   status: "active",
   progressFormat: "hours",
   progressValue: 10,
@@ -268,6 +269,30 @@ describe("push", () => {
       const seqs = events.map((event) => event.checkpoint.seq);
       expect(seqs[1]).toBeGreaterThan(seqs[0]);
       expect(seqs[2]).toBeGreaterThan(seqs[1]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("stores and broadcasts the document the collection prepares", async () => {
+    const coll = {
+      ...makeCollection(uniqueName()),
+      async prepare(doc: ReplicatedLibraryItem) {
+        return { ...doc, title: doc.title || "Filled" };
+      },
+    };
+    const { events, stop } = collectEvents(coll.name);
+    try {
+      const conflicts = await push(coll, [
+        {
+          newDocumentState: { ...base, title: "" },
+          assumedMasterState: undefined,
+        },
+      ]);
+
+      expect(conflicts).toEqual([]);
+      expect(coll.store.get(base.id)?.doc.title).toBe("Filled");
+      expect(events[0]?.documents).toEqual([{ ...base, title: "Filled" }]);
     } finally {
       stop();
     }

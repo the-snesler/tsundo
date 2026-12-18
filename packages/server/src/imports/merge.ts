@@ -3,6 +3,7 @@ import {
   dayCouldHold,
   defaultLogFormat,
   isInstant,
+  itemTitle,
   libraryItemDocSchema,
   recordItemActivity,
   type ItemStatus,
@@ -119,6 +120,7 @@ export function mergeImportedItem(
       id: `${incoming.mediaType}:${incoming.sourceId}`,
       mediaType: incoming.mediaType,
       sourceId: incoming.sourceId,
+      title: itemTitle(incoming.title),
       status: incoming.status,
       progressFormat:
         incoming.progressFormat ?? defaultLogFormat(incoming.mediaType),
@@ -150,6 +152,8 @@ export function mergeImportedItem(
       : currentStatus;
   const merged = {
     ...current,
+    // Fills only an unknown title, and alone is no reason to write (see below).
+    title: current.title || itemTitle(incoming.title),
     status,
     rating: current.rating ?? incoming.rating ?? null,
     // A store the user picked wins; an import only fills an unset one.
@@ -187,7 +191,13 @@ export function mergeImportedItem(
       incoming.progressValue,
     );
   }
-  if (canonicalDocKey(merged) === canonicalDocKey(current)) return null;
+  // A title is not an edit: filling one alone would bump updatedAt for
+  // nothing the owner changed. The title pass fills those instead.
+  if (
+    canonicalDocKey({ ...merged, title: current.title }) ===
+    canonicalDocKey(current)
+  )
+    return null;
   const updatedAt = Math.max(now, current.updatedAt + 1);
   return recordServerActivity(
     libraryItemDocSchema.parse({ ...merged, updatedAt }),

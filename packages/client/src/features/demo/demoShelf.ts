@@ -10,7 +10,12 @@ import type {
   MovieMetadata,
   TvMetadata,
 } from "@tsundo/shared";
-import { defaultLogFormat, episodeKey, instantMoment } from "@tsundo/shared";
+import {
+  defaultLogFormat,
+  episodeKey,
+  instantMoment,
+  itemTitle,
+} from "@tsundo/shared";
 import { upsertBookCards } from "../../db/bookCards";
 import type { TsundoDatabase } from "../../db/database";
 import { upsertCards } from "../../db/gameCards";
@@ -27,6 +32,21 @@ export const DEMO_CARDS = cardsJson as unknown as {
   tv: TvMetadata[];
   books: BookMetadata[];
 };
+
+/** Each demo title's name by item id, so an item is titled before its card
+ *  is written. */
+const DEMO_TITLES = new Map<string, string>([
+  ...DEMO_CARDS.games.map(
+    (card) => [`game:${card.igdbId}`, card.name] as const,
+  ),
+  ...DEMO_CARDS.movies.map(
+    (card) => [`movie:${card.tmdbId}`, card.name] as const,
+  ),
+  ...DEMO_CARDS.tv.map((card) => [`tv:${card.tmdbId}`, card.name] as const),
+  ...DEMO_CARDS.books.map(
+    (card) => [`book:${card.goodreadsId}`, card.name] as const,
+  ),
+]);
 
 interface DemoEntry {
   mediaType: MediaType;
@@ -332,6 +352,7 @@ export function buildDemoItem(entry: DemoEntry, now: number): LibraryItem {
     id,
     mediaType: entry.mediaType,
     sourceId: entry.sourceId,
+    title: itemTitle(DEMO_TITLES.get(id)),
     status: entry.status,
     progressFormat,
     progressValue: entry.progressValue ?? null,

@@ -18,6 +18,7 @@ import type { Kysely } from "kysely";
 import { z } from "zod";
 import type { Database, ImportConnectionsTable } from "../db/types.js";
 import { nextRev } from "../db/sequence.js";
+import { cachedItemTitles } from "../metadata/itemTitles.js";
 import { libraryItemDocToRow, libraryItemRowToDoc } from "../sync/row.js";
 import { emitChange } from "../sync/stream.js";
 import { runTvProgressPass } from "../tv/progress.js";
@@ -208,6 +209,20 @@ async function planImport(
       existed: pending ? pending.existed : !!current,
       item,
     });
+  }
+  // A new item takes the cached card's name over the source's, since that
+  // is what the client shows once the card loads; the source's title is
+  // the fallback. An existing item keeps its title unless it has none.
+  const untitled = [...plan.writes.values()].filter(
+    (write) => !write.existed || !write.doc.title,
+  );
+  const cached = await cachedItemTitles(
+    db,
+    untitled.map((write) => write.doc),
+  );
+  for (const write of untitled) {
+    const title = cached.get(write.doc.id);
+    if (title) write.doc = { ...write.doc, title };
   }
   return plan;
 }

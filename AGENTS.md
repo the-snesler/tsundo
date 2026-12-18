@@ -107,7 +107,8 @@ assumedMasterState}`); server validates with zod (`coll.parse`), diffs the
 
 ### Metadata: card/detail tiers and the offline card caches
 
-Catalog metadata is HTTP-only — it never goes through RxDB replication,
+Catalog metadata is HTTP-only — it never goes through RxDB replication
+(the one exception is each item's `title` snapshot; see Domain model),
 because it's a deterministic, server-owned cache of upstream data (IGDB,
 TMDB, Goodreads) the client never writes to (nothing to conflict-resolve).
 Two tiers per medium, DTOs in `shared/src/{metadata,movies,tv,books}.ts`,
@@ -219,7 +220,7 @@ images. Failed covers retry after a day.
 
 `LibraryItem`: `id` (`${mediaType}:${sourceId}`), `mediaType` (`game | movie
 | tv | book`), `sourceId` (IGDB / TMDB / Goodreads-legacy numeric id,
-stringified), `status`, `progressFormat`/`progressValue`, `platforms`
+stringified), `title` (see below), `status`, `progressFormat`/`progressValue`, `platforms`
 (games only, else `[]`), `storefront`
 (games only: the PC store it was bought on, from shared `STOREFRONTS`; when
 the cover's platform is the owner's PC/Mac/Linux/DOS copy it swaps the case
@@ -228,6 +229,20 @@ for that store's strip, set by the Store picker and by Steam imports), `rating` 
 in `media/status.ts`, kept but hidden outside the planned group, never
 written to `activity`), `completions`, `notes`, `watchedEpisodes`,
 `addedAt`/`updatedAt` (ms epoch).
+
+- **Title snapshot** (`title`): the one piece of catalog data that syncs.
+  It is the title as known when the item was added, so an item that just
+  synced (a fresh sign-in) or was just imported shows its name before any
+  card is cached. Display goes card name → `title` → source id
+  (`media/useLibraryData.ts` `cardName`); the card stays authoritative, so
+  the snapshot is never refreshed for upstream renames. Every writer sets
+  it: `newLibraryItem` from the `LogTarget` name, imports from the cached
+  card or the source's title, the demo shelf from its fixture, CSV from its
+  `title` column. `""` means unknown: the server fills it on push from the
+  stored row or its metadata cache (`SyncCollection.prepare`), migration 29
+  backfilled it, and the release worker's hourly pass
+  (`metadata/itemTitles.ts`) titles the rest. A server-side fill bumps
+  `seq` but never `updatedAt`, and imports never write for a title alone.
 
 - **Completion and watch moments** (`shared/src/moments.ts`): each
   `completions` entry and each `watchedEpisodes` value is a `Moment`, either

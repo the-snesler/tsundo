@@ -6,6 +6,7 @@ const base: ReplicatedLibraryItem = {
   id: "game:1942",
   mediaType: "game",
   sourceId: "1942",
+  title: "The Witcher 3: Wild Hunt",
   status: "active",
   progressFormat: "hours",
   progressValue: 10,
@@ -46,6 +47,7 @@ describe("equalDocs", () => {
       progressFormat: "hours",
       status: "active",
       sourceId: "1942",
+      title: "The Witcher 3: Wild Hunt",
       mediaType: "game",
       id: "game:1942",
     };

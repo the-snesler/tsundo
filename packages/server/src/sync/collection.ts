@@ -19,6 +19,13 @@ export interface SyncCollection<TDoc extends ReplicatedDoc> {
   readonly name: string;
   /** Validate an untrusted wire document at the push boundary (zod). */
   parse(input: unknown): TDoc;
+  /**
+   * Optionally completes a validated, non-conflicting push before it is
+   * written, with fields only the server knows. `master` is the stored
+   * state (null for a new document). The returned document is what gets
+   * stored and broadcast, so the pushing client receives it too.
+   */
+  prepare?(doc: TDoc, master: TDoc | null): Promise<TDoc>;
   /** Documents with seq > `sinceSeq`, ordered by seq asc, capped at `limit`. */
   fetchSince(
     sinceSeq: number,

@@ -2,7 +2,7 @@ import type { LibraryItem, TvScheduledEpisode } from "@tsundo/shared";
 import { momentDay } from "@tsundo/shared";
 import type { TvCardDoc } from "../../db/tvCards";
 import { cardReleaseDate } from "../media/release";
-import type { CardMeta } from "../media/useLibraryData";
+import { cardName, type CardMeta } from "../media/useLibraryData";
 
 /** One thing on one calendar day. Episodes of the same show and season that
  *  air on the same day (a streaming drop) collapse into a single event. */
@@ -143,8 +143,6 @@ export function buildCalendarEvents<TItem extends LibraryItem>(
     (a, b) =>
       a.date.localeCompare(b.date) ||
       KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
-      (a.card?.name ?? a.item.sourceId).localeCompare(
-        b.card?.name ?? b.item.sourceId,
-      ),
+      cardName(a.item, a.card).localeCompare(cardName(b.item, b.card)),
   );
 }

@@ -7,6 +7,7 @@ const base: ReplicatedLibraryItem = {
   id: "game:1942",
   mediaType: "game",
   sourceId: "1942",
+  title: "The Witcher 3: Wild Hunt",
   status: "active",
   progressFormat: "hours",
   progressValue: 10,

@@ -48,6 +48,7 @@ async function seed() {
           id: "game:1",
           mediaType: "game",
           sourceId: "1",
+          title: "",
           status: "wishlisted",
           platforms: [],
           progressFormat: "hours",

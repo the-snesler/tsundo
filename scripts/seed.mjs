@@ -178,8 +178,8 @@ async function main() {
 
   const items = [];
   for (const seed of SEEDS) {
-    const sourceId = await searchSourceId(seed.mediaType, seed.query, token);
-    if (sourceId == null) {
+    const match = await searchMatch(seed.mediaType, seed.query, token);
+    if (match == null) {
       console.warn(
         `No ${seed.mediaType} match for "${seed.query}" — skipping.`,
       );
@@ -187,9 +187,10 @@ async function main() {
     }
     const ts = at();
     items.push({
-      id: `${seed.mediaType}:${sourceId}`,
+      id: `${seed.mediaType}:${match.sourceId}`,
       mediaType: seed.mediaType,
-      sourceId: String(sourceId),
+      sourceId: String(match.sourceId),
+      title: match.title,
       status: seed.status,
       progressFormat: seed.progressFormat,
       progressValue: seed.progressValue,
@@ -241,7 +242,8 @@ async function claimToken() {
 }
 
 /** Looks up the top search hit's source id via the server's own search routes. */
-async function searchSourceId(mediaType, query, token) {
+/** The first search result's id and name, or null when nothing matched. */
+async function searchMatch(mediaType, query, token) {
   const { path, idField } = SEARCH_BY_MEDIA[mediaType];
   const res = await fetch(
     `${SERVER_URL}${path}?q=${encodeURIComponent(query)}`,
@@ -251,7 +253,9 @@ async function searchSourceId(mediaType, query, token) {
   );
   if (!res.ok) return null;
   const results = await res.json();
-  return results[0]?.[idField] ?? null;
+  const first = results[0];
+  if (first?.[idField] == null) return null;
+  return { sourceId: first[idField], title: String(first.name ?? "").trim() };
 }
 
 /** Pushes docs through the same sync/push endpoint the client uses. */

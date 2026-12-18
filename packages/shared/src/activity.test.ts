@@ -5,6 +5,7 @@ import { recordItemActivity } from "./activity.js";
 const base: LibraryItem = {
   id: "game:1",
   sourceId: "1",
+  title: "Game One",
   mediaType: "game",
   status: "active",
   progressFormat: "percent",

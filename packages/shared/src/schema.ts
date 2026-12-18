@@ -1,6 +1,6 @@
 import type { MigrationStrategies, RxJsonSchema } from "rxdb";
 import { MOMENT_MAX_LENGTH } from "./moments.js";
-import type { LibraryItem } from "./types.js";
+import { ITEM_TITLE_MAX_LENGTH, type LibraryItem } from "./types.js";
 
 /**
  * RxDB JSON schema for the `library_items` collection. The client builds its
@@ -14,13 +14,14 @@ import type { LibraryItem } from "./types.js";
  */
 export const libraryItemSchema: RxJsonSchema<LibraryItem> = {
   title: "library item schema",
-  version: 10,
+  version: 11,
   primaryKey: "id",
   type: "object",
   properties: {
     id: { type: "string", maxLength: 64 },
     mediaType: { type: "string", maxLength: 16 },
     sourceId: { type: "string", maxLength: 64 },
+    title: { type: "string", maxLength: ITEM_TITLE_MAX_LENGTH },
     status: { type: "string", maxLength: 16 },
     progressFormat: { type: "string", maxLength: 16 },
     progressValue: { type: ["number", "null"], minimum: 0 },
@@ -119,6 +120,7 @@ export const libraryItemSchema: RxJsonSchema<LibraryItem> = {
     "id",
     "mediaType",
     "sourceId",
+    "title",
     "status",
     "progressFormat",
     "progressValue",
@@ -162,6 +164,9 @@ const LEGACY_STATUS_MAP: Record<string, string> = {
  * too) now that entries may be instants as well as days (see moments.ts);
  * existing values are bare days, already valid moments, so they carry over
  * unchanged. Mirrored by server migration 27.
+ * Version 11 adds `title`, the item's title snapshot. A client cannot know
+ * it, so existing documents start with `""` and server migration 29 fills
+ * and re-sends them.
  */
 export const libraryItemMigrationStrategies: MigrationStrategies = {
   1: (oldDoc) => ({ ...oldDoc, platforms: [] }),
@@ -193,6 +198,7 @@ export const libraryItemMigrationStrategies: MigrationStrategies = {
   8: (oldDoc) => ({ ...oldDoc, excitement: null }),
   9: (oldDoc) => ({ ...oldDoc, storefront: null }),
   10: (oldDoc) => renameCompletedDates(oldDoc),
+  11: (oldDoc) => ({ ...oldDoc, title: "" }),
 };
 
 /**

@@ -114,12 +114,29 @@ export function parseEpisodeKey(key: string): {
     : { season: 0, episode: 0 };
 }
 
+/** Longest `LibraryItem.title` the schemas accept; {@link itemTitle} clamps
+ *  to it. */
+export const ITEM_TITLE_MAX_LENGTH = 512;
+
+/** A catalog name as a `LibraryItem.title`: trimmed and clamped, so no
+ *  upstream name can make a document fail validation. `""` when unknown. */
+export function itemTitle(name: string | null | undefined): string {
+  return (name ?? "").trim().slice(0, ITEM_TITLE_MAX_LENGTH);
+}
+
 export interface LibraryItem {
   /** `${mediaType}:${sourceId}`, e.g. "game:1942" */
   id: string;
   mediaType: MediaType;
   /** id in the source catalog (e.g. IGDB game id), stringified */
   sourceId: string;
+  /** The title as it was known when the item was added (see
+   *  {@link itemTitle}). It travels with the item, so a library that has
+   *  just synced or imported shows names before any card is cached. The
+   *  card's name stays authoritative for display, so this snapshot is never
+   *  refreshed when a title changes upstream. `""` while unknown: the server
+   *  fills it from its metadata cache (on push, and in its hourly pass). */
+  title: string;
   status: ItemStatus;
   /** How progressValue is expressed; one of this media type's LOG_FORMATS. */
   progressFormat: LogFormat;

@@ -88,13 +88,14 @@ export function useLibraryData(db: TsundoDatabase): {
   return { items, cards };
 }
 
-/** Best-known display name for an item, falling back to its raw source id
- *  when the card cache hasn't warmed yet. */
+/** Best-known display name for an item: its cached card's, else the title
+ *  snapshot the item carries (which arrives with the item, before any
+ *  card), else, for an item nobody could title yet, its raw source id. */
 export function cardName(
-  item: { sourceId: string },
+  item: Pick<LibraryItem, "sourceId" | "title">,
   card: CardMeta | undefined,
 ): string {
-  return card?.name ?? item.sourceId;
+  return card?.name || item.title || item.sourceId;
 }
 
 /** Cover image URL for a card, or null when unknown/uncached — mirrors the

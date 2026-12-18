@@ -55,6 +55,7 @@ const show = (
   id: "tv:7",
   mediaType: "tv",
   sourceId: "7",
+  title: "Show Seven",
   status: "active",
   progressFormat: defaultLogFormat("tv"),
   progressValue: null,

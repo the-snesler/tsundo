@@ -28,14 +28,17 @@ export async function push<TDoc extends ReplicatedDoc>(
     const written: Array<{ doc: TDoc; seq: number }> = [];
 
     for (const row of rows) {
-      const doc = coll.parse(row.newDocumentState);
-      const realMaster = await coll.fetchById(doc.id);
+      const parsed = coll.parse(row.newDocumentState);
+      const realMaster = await coll.fetchById(parsed.id);
 
       if (!equalDocs(realMaster, row.assumedMasterState ?? null)) {
         if (realMaster) conflicts.push(realMaster);
         continue;
       }
 
+      const doc = coll.prepare
+        ? await coll.prepare(parsed, realMaster)
+        : parsed;
       const seq = nextRev(coll.name);
       await coll.upsert(doc, seq);
       written.push({ doc, seq });
