@@ -73,6 +73,7 @@ async function own(
           id: `${mediaType}:${sourceId}`,
           mediaType,
           sourceId: String(sourceId),
+          title: "",
           status,
           platforms: [],
           progressFormat: "percent",

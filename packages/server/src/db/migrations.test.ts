@@ -146,3 +146,50 @@ describe("library-item-completion-moments migration", () => {
     );
   });
 });
+
+describe("library-item-titles migration", () => {
+  it("backfills titles from cached cards and re-sequences only those rows", async () => {
+    await runMigrations(database, 28);
+    const insert = (id: string, seq: number, deleted = 0) => {
+      const [mediaType, sourceId] = id.split(":");
+      return sql`INSERT INTO library_items (id, media_type, source_id, status, progress_format, progress_value, added_at, updated_at, platforms, rating, excitement, storefront, completions, notes, watched_episodes, activity, seq, deleted)
+        VALUES (${id}, ${mediaType}, ${sourceId}, 'backlogged', 'percent', NULL, 1, ${100 + seq}, '[]', NULL, NULL, NULL, '[]', '', '{}', '[]', ${seq}, ${deleted})`.execute(
+        database,
+      );
+    };
+    await insert("game:1", 5);
+    await insert("movie:2", 3);
+    await insert("book:3", 7);
+    await insert("tv:4", 1, 1);
+    await insert("book:5", 2);
+    await sql`INSERT INTO game_metadata (igdb_id, name, genres, platforms, fetched_at) VALUES (1, 'Hades', '[]', '[]', 1)`.execute(
+      database,
+    );
+    await sql`INSERT INTO movie_metadata (tmdb_id, name, fetched_at) VALUES (2, '  Heat ', 1)`.execute(
+      database,
+    );
+    await sql`INSERT INTO tv_metadata (tmdb_id, name, fetched_at) VALUES (4, 'Deleted Show', 1)`.execute(
+      database,
+    );
+    await sql`INSERT INTO book_metadata (goodreads_id, name, fetched_at) VALUES (5, ${"x".repeat(600)}, 1)`.execute(
+      database,
+    );
+
+    await runMigrations(database, 29);
+
+    const rows = await database
+      .selectFrom("library_items")
+      .select(["id", "title", "seq", "updated_at"])
+      .orderBy("id")
+      .execute();
+    expect(rows).toEqual([
+      // Seqs past the old maximum (7), in the rows' previous seq order.
+      { id: "book:3", title: "", seq: 7, updated_at: 107 },
+      { id: "book:5", title: "x".repeat(512), seq: 8, updated_at: 102 },
+      { id: "game:1", title: "Hades", seq: 10, updated_at: 105 },
+      { id: "movie:2", title: "Heat", seq: 9, updated_at: 103 },
+      // Tombstones are not re-sent.
+      { id: "tv:4", title: "", seq: 1, updated_at: 101 },
+    ]);
+  });
+});

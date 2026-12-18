@@ -9,6 +9,7 @@ export function libraryItemRowToDoc(
     id: row.id,
     mediaType: row.media_type as ReplicatedLibraryItem["mediaType"],
     sourceId: row.source_id,
+    title: row.title,
     status: row.status as ReplicatedLibraryItem["status"],
     progressFormat:
       row.progress_format as ReplicatedLibraryItem["progressFormat"],
@@ -36,6 +37,7 @@ export function libraryItemDocToRow(
     id: doc.id,
     media_type: doc.mediaType,
     source_id: doc.sourceId,
+    title: doc.title,
     status: doc.status,
     progress_format: doc.progressFormat,
     progress_value: doc.progressValue,

@@ -9,6 +9,7 @@ function libraryItem(overrides: Partial<LibraryItem>): LibraryItem {
     id: "game:1",
     mediaType: "game",
     sourceId: "1",
+    title: "",
     status: "wishlisted",
     progressFormat: "hours",
     progressValue: null,

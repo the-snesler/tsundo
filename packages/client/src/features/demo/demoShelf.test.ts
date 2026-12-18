@@ -20,6 +20,10 @@ describe("demo shelf", () => {
     expect(cardIds().sort()).toEqual(items.map((item) => item.id).sort());
   });
 
+  it("titles every item from its bundled card", () => {
+    for (const item of items) expect(item.title, item.id).not.toBe("");
+  });
+
   it("builds items that pass the sync validator, so they could be pushed later", () => {
     for (const item of items) {
       const parsed = libraryItemDocSchema.safeParse({

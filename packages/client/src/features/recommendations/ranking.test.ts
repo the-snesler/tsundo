@@ -12,6 +12,7 @@ function item(id: string, overrides: Partial<LibraryItem> = {}): LibraryItem {
     id,
     mediaType: mediaType as MediaType,
     sourceId,
+    title: "",
     status: "backlogged",
     progressFormat: "percent",
     progressValue: null,

@@ -116,6 +116,7 @@ export async function readPublicLogbook(
       "id",
       "media_type",
       "source_id",
+      "title",
       "rating",
       "completions",
       "watched_episodes",
@@ -199,7 +200,7 @@ export async function readPublicLogbook(
     const item: FeedItem = {
       id: row.id,
       mediaType: medium,
-      title: card?.name ?? `Untitled ${UNTITLED_NOUN[medium]}`,
+      title: card?.name || row.title || `Untitled ${UNTITLED_NOUN[medium]}`,
       coverUrl: card?.coverUrl ?? null,
       url: sourceUrl(medium, row.source_id, card?.slug),
       rating: row.rating,

@@ -1,6 +1,6 @@
 import BetterSqlite3 from "better-sqlite3";
 import { Hono } from "hono";
-import { Kysely, SqliteDialect } from "kysely";
+import { Kysely, SqliteDialect, sql } from "kysely";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_IMPORT_POLICY,
@@ -154,6 +154,29 @@ describe("additive import merge", () => {
       s1e4: "2026-11-21T20:00:00.000Z",
       s1e5: "",
     });
+  });
+  it("titles new items from the source and fills only an unknown title", () => {
+    const created = mergeImportedItem(
+      { ...item, title: "  Heat " },
+      null,
+      100,
+    )!;
+    expect(created.title).toBe("Heat");
+    expect(mergeImportedItem(item, null, 100)!.title).toBe("");
+    const untitled = { ...created, title: "" };
+    // A title alone is no reason to write (or to bump updatedAt)...
+    expect(
+      mergeImportedItem({ ...item, title: "Heat" }, untitled, 200),
+    ).toBeNull();
+    // ...but it rides along with a real change, and never replaces one.
+    expect(
+      mergeImportedItem({ ...item, title: "Heat", rating: 4 }, untitled, 200)
+        ?.title,
+    ).toBe("Heat");
+    expect(
+      mergeImportedItem({ ...item, title: "Other", rating: 4 }, created, 200)
+        ?.title,
+    ).toBe("Heat");
   });
   it("fills an unset storefront but never replaces the user's choice", () => {
     const game = {
@@ -819,6 +842,19 @@ describe("import policies", () => {
     ).toMatchObject({ updateExisting: false });
     expect(await service.run("steam")).toMatchObject({ filtered: 1 });
     expect(await library()).toHaveLength(1);
+  });
+
+  it("titles new items with the cached card's name, else the source's", async () => {
+    const { db, service, library } = await steam(() => [
+      game("active"),
+      { ...game("active"), sourceId: "8", title: "Game 8 (Steam)" },
+    ]);
+    await sql`INSERT INTO game_metadata (igdb_id, name, genres, platforms, fetched_at)
+      VALUES (8, 'Game Eight', '[]', '[]', 1)`.execute(db);
+    await service.run("steam");
+    expect(
+      Object.fromEntries((await library()).map((doc) => [doc.id, doc.title])),
+    ).toEqual({ "game:7": "Game 7", "game:8": "Game Eight" });
   });
 
   it("previews counts and titles per bucket without writing", async () => {

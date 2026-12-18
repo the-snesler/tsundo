@@ -55,7 +55,9 @@ While the server runs, an hourly job also refreshes planned titles' cards,
 whether missing or dateless, or releasing within the next sixty days or the
 past week, up to twenty-five per medium per pass. Cards within thirty days of
 release refresh daily, so moved dates reach the feed and reminders without
-opening the app.
+opening the app. The same job titles library items that have no title yet
+(see `LibraryItem.title`), fetching up to twenty-five missing cards per medium
+per pass.
 
 ## Public logbook feed
 
@@ -97,7 +99,8 @@ plus each show's episodes collapsed into one entry per day.
   narrow the list.
 
 Any origin may fetch the feed, so a browser can call it directly. Titles and
-covers come from cached card metadata; a title whose card was never fetched
+covers come from cached card metadata. A title whose card was never fetched
+uses the title the item was added with, and only an item with neither
 appears as "Untitled game" (or movie, show, book) until the app opens it.
 Responses may be cached for five minutes, so generating a replacement URL or
 revoking it takes up to five minutes to stop the old one. Anyone who reads

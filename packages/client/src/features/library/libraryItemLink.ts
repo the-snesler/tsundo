@@ -6,6 +6,7 @@ import type { TvCardDoc } from "../../db/tvCards";
 import { gameImageUrl, tmdbImageUrl } from "../../images";
 import type { DetailLinkState } from "../detail/DetailScreen";
 import { selectGameCase } from "../games/platforms";
+import { cardName } from "../media/useLibraryData";
 import type { CardMeta } from "./useLibraryData";
 
 /** Route path segment (without the leading slash) each non-game media type
@@ -33,7 +34,7 @@ export interface LibraryItemLink {
 export function libraryItemLink(
   item: Pick<
     LibraryItem,
-    "mediaType" | "sourceId" | "platforms" | "storefront"
+    "mediaType" | "sourceId" | "title" | "platforms" | "storefront"
   >,
   meta: CardMeta | undefined,
 ): LibraryItemLink {
@@ -47,12 +48,7 @@ export function libraryItemLink(
     item.mediaType === "book" ? (meta as BookCardDoc | undefined) : undefined;
   const posterMeta = movieMeta ?? tvMeta;
 
-  const name =
-    gameMeta?.name ??
-    movieMeta?.name ??
-    tvMeta?.name ??
-    bookMeta?.name ??
-    item.sourceId;
+  const name = cardName(item, gameMeta ?? movieMeta ?? tvMeta ?? bookMeta);
 
   const href =
     item.mediaType === "game"
