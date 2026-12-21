@@ -7,6 +7,7 @@ import type {
 import {
   defaultLogFormat,
   instantMoment,
+  itemTitle,
   momentDay,
   tvWatchState,
 } from "@tsundo/shared";
@@ -34,6 +35,7 @@ export function newLibraryItem(
     id: `${target.mediaType}:${target.sourceId}`,
     mediaType: target.mediaType,
     sourceId: target.sourceId,
+    title: itemTitle(target.name),
     status,
     progressFormat: defaultLogFormat(target.mediaType),
     progressValue: null,

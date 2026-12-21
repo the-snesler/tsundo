@@ -6,11 +6,8 @@ import {
   momentSortKey,
 } from "@tsundo/shared";
 import type { RxDocument } from "rxdb";
-import type { BookCardDoc } from "../../db/bookCards";
-import type { GameCardDoc } from "../../db/gameCards";
-import type { MovieCardDoc } from "../../db/movieCards";
-import type { TvCardDoc } from "../../db/tvCards";
 import { itemReleaseDate, releaseState } from "../media/release";
+import { cardName } from "../media/useLibraryData";
 import { libraryProgressPercent } from "./libraryProgress";
 import type { CardMeta } from "./useLibraryData";
 
@@ -52,13 +49,6 @@ const TYPE_ORDER: Record<MediaType, number> = {
   tv: 2,
   book: 3,
 };
-
-function title(meta: CardMeta | undefined, fallback: string): string {
-  return (
-    (meta as GameCardDoc | MovieCardDoc | TvCardDoc | BookCardDoc | undefined)
-      ?.name ?? fallback
-  );
-}
 
 /** Local day of the item's latest completion, or null when never. */
 export function lastCompletedDate(item: LibraryItem): string | null {
@@ -116,8 +106,8 @@ export function compareLibraryItems(
 ): number {
   const aMeta = cards.get(a.id);
   const bMeta = cards.get(b.id);
-  const byTitle = title(aMeta, a.sourceId).localeCompare(
-    title(bMeta, b.sourceId),
+  const byTitle = cardName(a, aMeta).localeCompare(
+    cardName(b, bMeta),
     undefined,
     { sensitivity: "base" },
   );
@@ -211,13 +201,9 @@ export function compareUnreleasedItems(
         : aDate.localeCompare(bDate);
   return (
     byDate ||
-    title(aMeta, a.sourceId).localeCompare(
-      title(bMeta, b.sourceId),
-      undefined,
-      {
-        sensitivity: "base",
-      },
-    ) ||
+    cardName(a, aMeta).localeCompare(cardName(b, bMeta), undefined, {
+      sensitivity: "base",
+    }) ||
     a.id.localeCompare(b.id)
   );
 }

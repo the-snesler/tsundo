@@ -10,6 +10,7 @@ const item: LibraryItem = {
   id: "book:42",
   mediaType: "book",
   sourceId: "42",
+  title: "Piranesi",
   status: "active",
   progressFormat: "pages",
   progressValue: 12,
@@ -30,6 +31,12 @@ const item: LibraryItem = {
   addedAt: 100,
   updatedAt: 200,
 };
+
+/** An item from before the title column, and its export as it was then. */
+const untitled: LibraryItem = { ...item, title: "" };
+function withoutTitle(csv: string): string {
+  return csv.replace(/,title(?=\r\n)/, "").replace(/,$/, "");
+}
 
 describe("library CSV", () => {
   it("round-trips quoted cells, JSON fields, and nullable numbers", () => {
@@ -65,19 +72,25 @@ describe("library CSV", () => {
     });
   });
 
+  it("accepts exports from before the title column", () => {
+    const csv = withoutTitle(exportLibraryCsv([untitled]));
+    expect(csv.split("\r\n")[0]).toMatch(/,storefront$/);
+    expect(importLibraryCsv(csv)[0]).toEqual({ ...untitled, updatedAt: 1 });
+  });
+
   it("accepts exports from before the storefront column", () => {
-    const csv = exportLibraryCsv([item])
+    const csv = withoutTitle(exportLibraryCsv([untitled]))
       .replace(",storefront", "")
       .replace(/,2,$/, ",2");
-    expect(importLibraryCsv(csv)[0]).toEqual({ ...item, updatedAt: 1 });
+    expect(importLibraryCsv(csv)[0]).toEqual({ ...untitled, updatedAt: 1 });
   });
 
   it("accepts exports from before the excitement column", () => {
-    const csv = exportLibraryCsv([item])
+    const csv = withoutTitle(exportLibraryCsv([untitled]))
       .replace(",excitement,storefront", "")
       .replace(/,2,$/, "");
     expect(importLibraryCsv(csv)[0]).toEqual({
-      ...item,
+      ...untitled,
       excitement: null,
       storefront: null,
       updatedAt: 1,
@@ -85,8 +98,8 @@ describe("library CSV", () => {
   });
 
   it("accepts old exports without the activity column", () => {
-    const { activity: _, ...legacy } = item;
-    const csv = exportLibraryCsv([{ ...legacy, activity: [] }])
+    const { activity: _, ...legacy } = untitled;
+    const csv = withoutTitle(exportLibraryCsv([{ ...legacy, activity: [] }]))
       .replace(",activity,excitement,storefront", "")
       .replace(/,\[\],2,$/, "");
     expect(importLibraryCsv(csv)[0]).toEqual({
@@ -107,6 +120,19 @@ describe("library CSV", () => {
     expect(() => importLibraryCsv(csv.replace("book:42", "book:99"))).toThrow(
       "does not match",
     );
+  });
+
+  it("keeps the stored title when the file has none", () => {
+    const prepared = prepareLibraryImport(
+      [untitled, { ...untitled, id: "book:7", sourceId: "7" }],
+      new Map([[item.id, item]]),
+      999,
+    );
+
+    expect(prepared.documents.map((doc) => doc.title)).toEqual([
+      "Piranesi",
+      "",
+    ]);
   });
 
   it("overwrites existing values, preserves the earliest added date, and refreshes updatedAt", () => {

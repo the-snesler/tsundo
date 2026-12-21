@@ -66,6 +66,7 @@ async function seed(count = 1) {
             id: `game:${id}`,
             mediaType: "game",
             sourceId: String(id),
+            title: "",
             status: "wishlisted",
             platforms: [],
             progressFormat: "hours",

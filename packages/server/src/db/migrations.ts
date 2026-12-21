@@ -1,4 +1,4 @@
-import { renameCompletedDates } from "@tsundo/shared";
+import { itemTitle, renameCompletedDates } from "@tsundo/shared";
 import type { Kysely } from "kysely";
 import { sql } from "kysely";
 import type { Database } from "./types.js";
@@ -719,6 +719,48 @@ const migrations: Migration[] = [
           "region",
         ])
         .execute();
+    },
+  },
+  {
+    id: 30,
+    name: "library-item-titles",
+    async up(db) {
+      // Items carry a title snapshot (shared `LibraryItem.title`), so a
+      // freshly synced or imported item never shows as a bare id while its
+      // card is still loading. Backfilled from the metadata caches; an item
+      // with no cached card keeps "" until the release worker's title pass
+      // fetches one.
+      await db.schema
+        .alterTable("library_items")
+        .addColumn("title", "text", (c) => c.notNull().defaultTo(""))
+        .execute();
+      // Unlike migrations 8 and 27, the client cannot derive this value (its
+      // RxDB migration 11 starts every item at ""), so backfilled rows take
+      // new seqs, in their existing order, and every device pulls them once.
+      // updated_at stays put: a title is not a user edit.
+      const rows = await sql<{ id: string; name: string }>`
+        SELECT li.id AS id, COALESCE(g.name, m.name, t.name, b.name) AS name
+        FROM library_items li
+        LEFT JOIN game_metadata g ON li.media_type = 'game'
+          AND g.igdb_id = CAST(li.source_id AS INTEGER)
+        LEFT JOIN movie_metadata m ON li.media_type = 'movie'
+          AND m.tmdb_id = CAST(li.source_id AS INTEGER)
+        LEFT JOIN tv_metadata t ON li.media_type = 'tv'
+          AND t.tmdb_id = CAST(li.source_id AS INTEGER)
+        LEFT JOIN book_metadata b ON li.media_type = 'book'
+          AND b.goodreads_id = CAST(li.source_id AS INTEGER)
+        WHERE li.deleted = 0
+        ORDER BY li.seq, li.id`.execute(db);
+      const max = await sql<{ seq: number | null }>`
+        SELECT MAX(seq) AS seq FROM library_items`.execute(db);
+      let seq = Number(max.rows[0]?.seq ?? 0);
+      for (const row of rows.rows) {
+        const title = itemTitle(row.name);
+        if (!title) continue;
+        seq += 1;
+        await sql`UPDATE library_items SET title = ${title}, seq = ${seq}
+          WHERE id = ${row.id}`.execute(db);
+      }
     },
   },
 ];

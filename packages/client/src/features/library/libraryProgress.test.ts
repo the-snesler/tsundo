@@ -6,6 +6,7 @@ const item: LibraryItem = {
   id: "game:1",
   mediaType: "game",
   sourceId: "1",
+  title: "",
   status: "active",
   progressFormat: "percent",
   progressValue: 40,

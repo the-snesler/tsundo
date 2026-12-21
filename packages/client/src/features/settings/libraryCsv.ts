@@ -1,4 +1,5 @@
 import {
+  itemTitle,
   mergeActivity,
   libraryItemDocSchema,
   renameCompletedDates,
@@ -21,12 +22,13 @@ const HEADERS = [
   "activity",
   "excitement",
   "storefront",
+  "title",
 ] as const;
 
-/** Older exports are a prefix of HEADERS: before `storefront`, before
- *  `excitement`, and before `activity` too. Missing trailing columns import
- *  as their empty value. */
-const MIN_HEADER_COUNT = HEADERS.length - 3;
+/** Older exports are a prefix of HEADERS: before `title`, before
+ *  `storefront`, before `excitement`, and before `activity` too. Missing
+ *  trailing columns import as their empty value. */
+const MIN_HEADER_COUNT = HEADERS.length - 4;
 
 /** Exports from before schema v10 name the `completions` column (and the
  *  matching activity field) `completedDates`; the values are unchanged. */
@@ -59,6 +61,7 @@ export function exportLibraryCsv(items: readonly LibraryItem[]): string {
       JSON.stringify(item.activity),
       item.excitement == null ? "" : String(item.excitement),
       item.storefront ?? "",
+      item.title,
     ]);
   return [HEADERS, ...rows]
     .map((row) => row.map(escapeCell).join(","))
@@ -104,6 +107,7 @@ export function importLibraryCsv(csv: string): LibraryItem[] {
       activity,
       excitement,
       storefront,
+      title,
     ] = row as [string, ...string[]];
     if (seen.has(id)) throw new Error(`Row ${rowNumber}: duplicate id ${id}.`);
     seen.add(id);
@@ -118,6 +122,9 @@ export function importLibraryCsv(csv: string): LibraryItem[] {
         id,
         mediaType,
         sourceId,
+        // Unknown ("") in older exports: the stored title, or the server's,
+        // fills it (see prepareLibraryImport).
+        title: itemTitle(title),
         status,
         progressFormat,
         progressValue: nullableNumber(progressValue),
@@ -157,6 +164,7 @@ export function prepareLibraryImport(
     else added += 1;
     return {
       ...item,
+      title: item.title || current?.title || "",
       activity: mergeActivity(current?.activity ?? [], item.activity),
       addedAt: current ? Math.min(current.addedAt, item.addedAt) : item.addedAt,
       updatedAt: now,

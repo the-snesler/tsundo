@@ -91,7 +91,8 @@ export async function readCalendarEntries(
     const show =
       item.media_type === "tv" ? showById.get(item.source_id) : undefined;
     const name =
-      (game ?? movie ?? book ?? show)?.name ??
+      (game ?? movie ?? book ?? show)?.name ||
+      item.title ||
       `${item.media_type} ${item.source_id}`;
     const add = (entry: CalendarEntry) => {
       if (isCalendarDay(entry.date) && entry.date >= from && entry.date <= to)

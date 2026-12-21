@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { libraryItemDocSchema, STOREFRONTS } from "./index.js";
+import {
+  ITEM_TITLE_MAX_LENGTH,
+  itemTitle,
+  libraryItemDocSchema,
+  STOREFRONTS,
+} from "./index.js";
 import type { ReplicatedLibraryItem } from "./types.js";
 
 const base: ReplicatedLibraryItem = {
   id: "game:1942",
   mediaType: "game",
   sourceId: "1942",
+  title: "The Witcher 3: Wild Hunt",
   status: "active",
   progressFormat: "hours",
   progressValue: 50,
@@ -216,6 +222,41 @@ describe("libraryItemDocSchema storefront", () => {
     const { storefront: _omit, ...rest } = base;
     void _omit;
     expect(libraryItemDocSchema.parse(rest).storefront).toBeNull();
+  });
+});
+
+describe("libraryItemDocSchema title", () => {
+  it("accepts an empty (unknown) title and one at the limit", () => {
+    for (const title of ["", "x".repeat(ITEM_TITLE_MAX_LENGTH)]) {
+      expect(libraryItemDocSchema.safeParse({ ...base, title }).success).toBe(
+        true,
+      );
+    }
+  });
+
+  it("rejects an over-long or non-string title", () => {
+    for (const title of ["x".repeat(ITEM_TITLE_MAX_LENGTH + 1), null, 1]) {
+      expect(libraryItemDocSchema.safeParse({ ...base, title }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("defaults a missing title to unknown (pushes from older clients)", () => {
+    const { title: _omit, ...rest } = base;
+    void _omit;
+    expect(libraryItemDocSchema.parse(rest).title).toBe("");
+  });
+
+  it("itemTitle trims and clamps catalog names to a valid title", () => {
+    expect(itemTitle("  Hades ")).toBe("Hades");
+    expect(itemTitle(null)).toBe("");
+    expect(itemTitle(undefined)).toBe("");
+    const long = itemTitle("y".repeat(ITEM_TITLE_MAX_LENGTH + 10));
+    expect(long).toHaveLength(ITEM_TITLE_MAX_LENGTH);
+    expect(
+      libraryItemDocSchema.safeParse({ ...base, title: long }).success,
+    ).toBe(true);
   });
 });
 

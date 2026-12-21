@@ -21,7 +21,8 @@ export interface ImportedItem {
   watchedEpisodes?: Record<string, Moment | "">;
   platforms?: string[];
   storefront?: Storefront;
-  /** The source's title, for previews and logs; never written to the library. */
+  /** The source's title: shown in previews, and the new item's title
+   *  snapshot (`LibraryItem.title`) when the server has no card for it. */
   title?: string;
   /** ISO day of the entry's latest activity in the source, when it has one. */
   activityDay?: string;

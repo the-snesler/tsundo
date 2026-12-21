@@ -3,6 +3,7 @@ import {
   EXCITEMENT_MAX,
   EXCITEMENT_MIN,
   ITEM_STATUSES,
+  ITEM_TITLE_MAX_LENGTH,
   LOG_FORMATS,
   MEDIA_TYPES,
   STOREFRONTS,
@@ -98,5 +99,8 @@ export const libraryItemDocSchema: z.ZodType<
     .default(null),
   // Same default-to-unset reasoning as `excitement`.
   storefront: z.enum(STOREFRONTS).nullable().default(null),
+  // `""` means unknown, which the server fills on push; also the default
+  // for clients built before the field existed.
+  title: z.string().max(ITEM_TITLE_MAX_LENGTH).default(""),
   _deleted: z.boolean(),
 });

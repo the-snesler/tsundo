@@ -3,6 +3,7 @@ import {
   type ReplicatedLibraryItem,
 } from "@tsundo/shared";
 import { db } from "../db/index.js";
+import { cachedItemTitles } from "../metadata/itemTitles.js";
 import type { SyncCollection } from "./collection.js";
 import { libraryItemDocToRow, libraryItemRowToDoc } from "./row.js";
 
@@ -12,6 +13,17 @@ export const libraryItemsSync: SyncCollection<ReplicatedLibraryItem> = {
 
   parse(input) {
     return libraryItemDocSchema.parse(input);
+  },
+
+  // A client that does not know an item's title (one migrated to schema
+  // v11 before its titles arrived, an old CSV, an older client) pushes "".
+  // Keep the stored title, or fill one from the metadata cache, so a push
+  // never blanks a known title.
+  async prepare(doc, master) {
+    if (doc.title) return doc;
+    const title =
+      master?.title || (await cachedItemTitles(db, [doc])).get(doc.id);
+    return title ? { ...doc, title } : doc;
   },
 
   async fetchSince(sinceSeq, limit) {
@@ -43,6 +55,7 @@ export const libraryItemsSync: SyncCollection<ReplicatedLibraryItem> = {
         oc.column("id").doUpdateSet({
           media_type: row.media_type,
           source_id: row.source_id,
+          title: row.title,
           status: row.status,
           progress_format: row.progress_format,
           progress_value: row.progress_value,

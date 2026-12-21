@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ReplicatedLibraryItem } from "@tsundo/shared";
 import type * as LibraryItemsSyncModule from "./library-items.js";
@@ -22,6 +23,7 @@ const base: ReplicatedLibraryItem = {
   id: "tv:1396",
   mediaType: "tv",
   sourceId: "1396",
+  title: "Breaking Bad",
   status: "active",
   progressFormat: "percent",
   progressValue: null,
@@ -85,6 +87,36 @@ describe("libraryItemsSync", () => {
     const found = await sync.libraryItemsSync.fetchById("tv:1396");
 
     expect(found).toEqual(updated);
+  });
+
+  it("prepare keeps a known title when a push carries none", async () => {
+    const prepared = await sync.libraryItemsSync.prepare!(
+      { ...base, title: "", updatedAt: 99 },
+      base,
+    );
+
+    expect(prepared).toEqual({ ...base, updatedAt: 99 });
+  });
+
+  it("prepare fills an unknown title from the metadata cache", async () => {
+    const { db } = await import("../db/index.js");
+    await sql`INSERT INTO tv_metadata (tmdb_id, name, fetched_at)
+      VALUES (1399, 'Game of Thrones', 1)`.execute(db);
+    const doc = { ...base, id: "tv:1399", sourceId: "1399", title: "" };
+
+    expect(await sync.libraryItemsSync.prepare!(doc, null)).toEqual({
+      ...doc,
+      title: "Game of Thrones",
+    });
+    // Nothing cached: stays unknown for the title pass.
+    const uncached = { ...base, id: "tv:1", sourceId: "1", title: "" };
+    expect(await sync.libraryItemsSync.prepare!(uncached, null)).toBe(uncached);
+  });
+
+  it("prepare keeps a title the client sent", async () => {
+    const doc = { ...base, title: "Breaking Bad (2008)" };
+
+    expect(await sync.libraryItemsSync.prepare!(doc, base)).toBe(doc);
   });
 
   it("fetchSince replaces rather than appends, and excludes rows at/before the cursor", async () => {

@@ -50,6 +50,7 @@ function item(
       id,
       mediaType,
       sourceId,
+      title: "",
       status: "finished",
       platforms: [],
       progressFormat: "hours",

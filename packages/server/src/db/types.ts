@@ -9,6 +9,8 @@ export interface LibraryItemsTable {
   id: string;
   media_type: string;
   source_id: string;
+  /** Title snapshot (shared `LibraryItem.title`); "" while unknown. */
+  title: string;
   status: string;
   /** Log format for progress_value; one of the media type's LOG_FORMATS. */
   progress_format: string;

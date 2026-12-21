@@ -26,6 +26,7 @@ function item(
     id,
     mediaType,
     sourceId,
+    title: "",
     status: "backlogged",
     progressFormat: "percent",
     progressValue: null,
@@ -51,6 +52,20 @@ describe("library sorting", () => {
     expect(
       comparePlannedItems(older, newer, "recent", new Map()),
     ).toBeGreaterThan(0);
+  });
+
+  it("sorts by the title an item carries while its card is cold", () => {
+    const warm = item("game:1");
+    const cold = item("game:2", { title: "Zelda" });
+    const cards = new Map<string, CardMeta>([
+      ["game:1", { id: "game:1", name: "Hades" } as GameCardDoc],
+    ]);
+
+    expect(
+      [cold, warm]
+        .sort((a, b) => compareLibraryItems(a, b, "title", cards))
+        .map((doc) => doc.id),
+    ).toEqual(["game:1", "game:2"]);
   });
 
   it("compares IGDB epoch dates with ISO release dates", () => {

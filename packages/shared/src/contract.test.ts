@@ -4,6 +4,7 @@ import {
   libraryItemDocSchema,
   libraryItemMigrationStrategies,
   libraryItemSchema,
+  ITEM_TITLE_MAX_LENGTH,
   MOMENT_MAX_LENGTH,
   STOREFRONTS,
 } from "./index.js";
@@ -13,6 +14,7 @@ const sample: ReplicatedLibraryItem = {
   id: "game:1942",
   mediaType: "game",
   sourceId: "1942",
+  title: "The Witcher 3: Wild Hunt",
   status: "active",
   progressFormat: "hours",
   progressValue: 42,
@@ -85,8 +87,8 @@ describe("library item contract", () => {
     expect(libraryItemDocSchema.parse(tvSample)).toEqual(tvSample);
   });
 
-  it("is at schema version 10 with platforms/rating/completions/notes/progress-format/multi-media/status-index/watched-episode-dates/activity/excitement/storefront/completion-moments migrations", () => {
-    expect(libraryItemSchema.version).toBe(10);
+  it("is at schema version 11 with platforms/rating/completions/notes/progress-format/multi-media/status-index/watched-episode-dates/activity/excitement/storefront/completion-moments/title migrations", () => {
+    expect(libraryItemSchema.version).toBe(11);
     expect(Object.keys(libraryItemMigrationStrategies)).toContain("1");
     expect(Object.keys(libraryItemMigrationStrategies)).toContain("2");
     expect(Object.keys(libraryItemMigrationStrategies)).toContain("3");
@@ -196,6 +198,23 @@ describe("library item contract", () => {
         },
         { id: "b", at: 2, changes: { rating: 4 } },
       ],
+    });
+  });
+
+  it("migrates existing documents to an unknown title", () => {
+    expect(
+      libraryItemMigrationStrategies[11](
+        { id: "game:1", notes: "x" },
+        null as never,
+      ),
+    ).toEqual({ id: "game:1", notes: "x", title: "" });
+  });
+
+  it("keeps title a required string sized to ITEM_TITLE_MAX_LENGTH in RxDB", () => {
+    expect(libraryItemSchema.required).toContain("title");
+    expect(libraryItemSchema.properties.title).toEqual({
+      type: "string",
+      maxLength: ITEM_TITLE_MAX_LENGTH,
     });
   });
 
