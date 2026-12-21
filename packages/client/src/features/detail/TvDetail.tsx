@@ -235,6 +235,7 @@ export default function TvDetail({ params }: Route.ComponentProps) {
           ],
           body: (
             <>
+              <WatchRail mediaType="tv" tmdbId={meta.tmdbId} />
               <TvEpisodes
                 key={meta.tmdbId}
                 meta={meta}
@@ -245,7 +246,6 @@ export default function TvDetail({ params }: Route.ComponentProps) {
                 onToggle={toggleEpisode}
                 onSetWatched={setEpisodes}
               />
-              <WatchRail mediaType="tv" tmdbId={meta.tmdbId} />
               <CastRail cast={meta.cast} />
               <VideoRail videos={meta.videos} />
             </>
