@@ -143,6 +143,8 @@ it("only exposes known catalog GET routes", () => {
     "/api/games/by-slug/portal",
     "/api/tv/by-id/1",
     "/api/people/by-id/17419",
+    "/api/movies/by-id/550/watch",
+    "/api/tv/by-id/1396/watch",
   ]) {
     expect(isPublicCatalogRequest("GET", path)).toBe(true);
     expect(isPublicCatalogRequest("POST", path)).toBe(false);
@@ -153,6 +155,8 @@ it("only exposes known catalog GET routes", () => {
     "/api/sync/library_items/pull",
     "/api/movies/search/extra",
     "/api/recommendations",
+    "/api/books/by-id/1/watch",
+    "/api/movies/by-id/550/watch/extra",
   ]) {
     expect(isPublicCatalogRequest("GET", path)).toBe(false);
   }

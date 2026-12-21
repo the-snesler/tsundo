@@ -8,7 +8,7 @@ reads and the Settings page; they are plaintext in SQLite, so protect backups.
 
 ## Browser access and deployment
 
-Search, card lookups, media detail pages and actor pages are public. Library documents,
+Search, card lookups, media detail pages (including where to watch) and actor pages are public. Library documents,
 TV schedules for your collection, sync, and settings require login. Guests get
 their own shelf in a separate, never-replicated browser database
 (`tsundodb-guest`): they can log titles and use Home, lists, the logbook,
@@ -21,8 +21,8 @@ again. Guest items never reach the server.
 
 Login, setup, and credential-change attempts are limited to five per minute
 per client address. Anonymous catalog reads share a ten-unit quota per minute:
-search and detail cost one, and card batches cost one per distinct identifier
-(maximum ten). A 429 response includes `Retry-After`. These in-memory quotas
+search, detail and where-to-watch reads cost one, and card batches cost one per
+distinct identifier (maximum ten). A 429 response includes `Retry-After`. These in-memory quotas
 reset on server restart and are designed for Tsundo's single-process model.
 
 CORS defaults to the request's own origin. If you host the browser frontend
@@ -340,6 +340,35 @@ the book query's `pagination` body, which ignores top-level `page` and `size`)
 were taken from a live BookOrbit v3.9.0 server. The tests use fixtures shaped
 like its responses. The BookOrbit adapter was also run against a live BookOrbit
 library; Trakt and Steam live imports were not exercised.
+
+## Where to watch
+
+Movie and TV detail pages show where to stream, rent or buy the title, one
+card per provider, from `GET /api/{movies,tv}/by-id/:id/watch?region=`. The
+client sends the first region its browser locales name (`en-GB` gives `GB`);
+when none does (`en`), the server uses its own locale's region (`LANG` or
+`LC_ALL`, read through ICU), then `US`.
+
+The data is JustWatch's, from one of two sources:
+
+- **JustWatch's GraphQL API** (`server/src/justwatch/`), the unofficial
+  endpoint its website uses. It gives prices and a link to the title on each
+  provider. JustWatch allows it only for non-commercial use at a polite rate
+  and may change or block it at any time. Tsundo matches the title by TMDB id
+  from a name search, then remembers JustWatch's id for the title, so later
+  refreshes and other regions cost one request. Calls are at least a second
+  apart. An HTTP error or network failure skips JustWatch for ten minutes.
+  Show prices are left out: JustWatch aggregates seasons without saying how
+  many a price covers.
+- **TMDB's watch providers**, which TMDB licenses from JustWatch, are the
+  fallback when JustWatch fails or doesn't list the title. They have no
+  prices or per-provider links, so every card opens TMDB's watch page.
+
+Either way the rail credits JustWatch, which TMDB requires. Results are cached
+per title and region in `watch_availability` for a day (an hour when JustWatch
+failed and the TMDB fallback was stored) and served stale-while-revalidate,
+like the rest of the metadata, so JustWatch sees at most about one request per
+title and region a day.
 
 ## Recommendations
 

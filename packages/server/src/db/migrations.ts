@@ -700,6 +700,27 @@ const migrations: Migration[] = [
         .execute();
     },
   },
+  {
+    id: 29,
+    name: "watch-availability",
+    async up(db) {
+      await db.schema
+        .createTable("watch_availability")
+        .addColumn("media_type", "text", (c) => c.notNull())
+        .addColumn("tmdb_id", "integer", (c) => c.notNull())
+        .addColumn("region", "text", (c) => c.notNull())
+        .addColumn("justwatch_id", "text")
+        .addColumn("data", "text", (c) => c.notNull())
+        .addColumn("fetched_at", "integer", (c) => c.notNull())
+        .addColumn("expires_at", "integer", (c) => c.notNull())
+        .addPrimaryKeyConstraint("watch_availability_pk", [
+          "media_type",
+          "tmdb_id",
+          "region",
+        ])
+        .execute();
+    },
+  },
 ];
 
 /**

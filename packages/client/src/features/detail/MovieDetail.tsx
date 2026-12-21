@@ -17,6 +17,7 @@ import { DetailScreen } from "./DetailScreen";
 import { formatIsoDay } from "../media/dates";
 import { ExpandableText } from "./DetailChrome";
 import { CastRail, VideoRail } from "./Rail";
+import { WatchRail } from "./WatchRail";
 
 export default function MovieDetail({ params }: Route.ComponentProps) {
   const { db } = useOutletContext<AppOutletContext>();
@@ -109,6 +110,7 @@ export default function MovieDetail({ params }: Route.ComponentProps) {
         ],
         body: (
           <>
+            <WatchRail mediaType="movie" tmdbId={meta.tmdbId} />
             <CastRail cast={meta.cast} />
             <VideoRail videos={meta.videos} />
           </>
