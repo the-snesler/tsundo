@@ -26,6 +26,7 @@ import { TvEpisodes } from "./TvEpisodes";
 import { nextUpEpisode } from "./episodeProgress";
 import { useToday } from "../media/useToday";
 import { CastRail, VideoRail } from "./Rail";
+import { WatchRail } from "./WatchRail";
 
 export default function TvDetail({ params }: Route.ComponentProps) {
   const { db } = useOutletContext<AppOutletContext>();
@@ -234,6 +235,7 @@ export default function TvDetail({ params }: Route.ComponentProps) {
           ],
           body: (
             <>
+              <WatchRail mediaType="tv" tmdbId={meta.tmdbId} />
               <TvEpisodes
                 key={meta.tmdbId}
                 meta={meta}

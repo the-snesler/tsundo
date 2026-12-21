@@ -110,7 +110,7 @@ export function createCorsMiddleware(origin?: string): MiddlewareHandler {
   });
 }
 
-/** Only catalog search, card batches and detail reads are public. Scheduling,
+/** Only catalog search, card batches, detail and where-to-watch reads are public. Scheduling,
  * recommendations, settings and the entire sync protocol remain private. */
 export function isPublicCatalogRequest(method: string, path: string): boolean {
   return (
@@ -118,6 +118,7 @@ export function isPublicCatalogRequest(method: string, path: string): boolean {
     (/^\/api\/(games|movies|tv|books)$/.test(path) ||
       /^\/api\/(games|movies|tv|books)\/search$/.test(path) ||
       /^\/api\/games\/by-slug\/[^/]+$/.test(path) ||
-      /^\/api\/(movies|tv|books|people)\/by-id\/[^/]+$/.test(path))
+      /^\/api\/(movies|tv|books|people)\/by-id\/[^/]+$/.test(path) ||
+      /^\/api\/(movies|tv)\/by-id\/[^/]+\/watch$/.test(path))
   );
 }
