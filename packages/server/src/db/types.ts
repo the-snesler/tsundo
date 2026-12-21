@@ -288,6 +288,29 @@ export interface Database {
   tv_progress: TvProgressTable;
   cover_hashes: CoverHashesTable;
   person_metadata: PersonMetadataTable;
+  watch_availability: WatchAvailabilityTable;
+}
+
+/**
+ * Cache of "where to watch" per title and region
+ * (`GET /api/{movies,tv}/by-id/:id/watch`), from JustWatch or, failing
+ * that, TMDB. Stored whole as JSON like `person_metadata`.
+ */
+export interface WatchAvailabilityTable {
+  media_type: "movie" | "tv";
+  tmdb_id: number;
+  /** ISO 3166-1 alpha-2, e.g. "US". */
+  region: string;
+  /** JustWatch node id (e.g. "tm42409"), the same in every region, so a
+   *  new region or a refresh skips the title search. Null until matched. */
+  justwatch_id: string | null;
+  /** JSON-encoded `WatchAvailability`. */
+  data: string;
+  /** epoch ms */
+  fetched_at: number;
+  /** epoch ms; sooner than the usual TTL when JustWatch failed and the
+   *  row holds the TMDB fallback. */
+  expires_at: number;
 }
 
 /**

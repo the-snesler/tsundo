@@ -12,7 +12,9 @@ import type {
   TvMetadata,
   TvSearchResult,
   TvSeason,
+  WatchAvailability,
 } from "@tsundo/shared";
+import { groupWatchOffers, type WatchEntry } from "../watch/offers.js";
 
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
 
@@ -602,5 +604,94 @@ export async function fetchPersonDetail(
     knownForDepartment: person.known_for_department || null,
     imdbId: person.imdb_id || null,
     credits: personCredits(person.combined_credits?.cast ?? []),
+  };
+}
+
+interface TmdbWatchProvider {
+  provider_id: number;
+  provider_name: string;
+  logo_path: string | null;
+  display_priority?: number;
+}
+
+/** One region of TMDB's `watch/providers` (JustWatch data, licensed). */
+export interface TmdbWatchRegion {
+  link?: string;
+  flatrate?: TmdbWatchProvider[];
+  free?: TmdbWatchProvider[];
+  ads?: TmdbWatchProvider[];
+  rent?: TmdbWatchProvider[];
+  buy?: TmdbWatchProvider[];
+}
+
+const TMDB_WATCH_KINDS = [
+  ["flatrate", "stream"],
+  ["free", "free"],
+  ["ads", "ads"],
+  ["rent", "rent"],
+  ["buy", "buy"],
+] as const;
+
+/** TMDB's providers for one region. No prices or per-provider links: every
+ *  provider points at `link`, TMDB's watch page for the title. */
+export function tmdbWatchAvailability(
+  entry: TmdbWatchRegion | undefined,
+  region: string,
+): WatchAvailability {
+  const entries: WatchEntry[] = [];
+  for (const [field, kind] of TMDB_WATCH_KINDS) {
+    const providers = [...(entry?.[field] ?? [])].sort(
+      (a, b) => (a.display_priority ?? 0) - (b.display_priority ?? 0),
+    );
+    for (const provider of providers) {
+      entries.push({
+        providerId: provider.provider_id,
+        name: provider.provider_name,
+        logoUrl: provider.logo_path
+          ? `https://image.tmdb.org/t/p/w154${provider.logo_path}`
+          : null,
+        url: null,
+        kind,
+        price: null,
+        currency: null,
+      });
+    }
+  }
+  return {
+    region,
+    source: "tmdb",
+    link: entry?.link ?? null,
+    providers: groupWatchOffers(entries),
+  };
+}
+
+/**
+ * A movie's or show's title plus its TMDB watch providers in `region`, in
+ * one request. Null when TMDB has no such id.
+ */
+export async function fetchTmdbWatch(
+  mediaType: "movie" | "tv",
+  id: number,
+  region: string,
+): Promise<{ name: string; availability: WatchAvailability } | null> {
+  const path = `/${mediaType}/${id}`;
+  const res = await tmdbFetch(path, { append_to_response: "watch/providers" });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(
+      `TMDB request failed: ${path} -> ${res.status} ${res.statusText}`,
+    );
+  }
+  const body = (await res.json()) as {
+    title?: string;
+    name?: string;
+    "watch/providers"?: { results?: Record<string, TmdbWatchRegion> };
+  };
+  return {
+    name: body.title ?? body.name ?? "",
+    availability: tmdbWatchAvailability(
+      body["watch/providers"]?.results?.[region],
+      region,
+    ),
   };
 }

@@ -27,6 +27,7 @@ packages/
 │       ├── metadata.ts     game DTOs: SearchResult / GameMetadata (card) / GameDetail (detail) + GameVideo/StoreLink/TimeToBeat — HTTP-only, never synced
 │       ├── movies.ts / tv.ts / books.ts   the same card/detail DTO split per medium (Movie*/Tv*/Book*), incl. TvSeason/TvEpisode (the episode catalog) — HTTP-only, never synced
 │       ├── people.ts       PersonDetail/PersonCredit for the actor page (CastMember.id links to it) — HTTP-only, never synced
+│       ├── watch.ts        WatchAvailability/WatchProvider/WatchOffer for "where to watch" + parseRegion()/localeRegion() — HTTP-only, never synced
 │       ├── contract.test.ts    asserts zod ↔ RxDB schema field alignment stays in lockstep
 │       └── index.ts        barrel export
 ├── client/  @tsundo/client  Vite + React 18 + RxDB (Dexie storage) + Tailwind v4
@@ -39,7 +40,7 @@ packages/
 │       ├── features/
 │       │   ├── library/Library.tsx   grid of owned items across all media, reads card metadata reactively from the four local caches (renders offline), refreshed over HTTP on mount
 │       │   ├── search/Search.tsx     tabbed search (Games/Movies/TV/Books) against the per-medium /api/*/search endpoints
-│       │   ├── detail/GameDetail.tsx | MovieDetail.tsx | TvDetail.tsx | BookDetail.tsx   per-medium detail screens on the shared DetailScreen frame (loading/not-found/hero/activity); each warms its card cache on load. TvDetail owns episode tracking (TvEpisodes rail/list, episodeProgress.ts aired/next-up rules).
+│       │   ├── detail/GameDetail.tsx | MovieDetail.tsx | TvDetail.tsx | BookDetail.tsx   per-medium detail screens on the shared DetailScreen frame (loading/not-found/hero/activity); each warms its card cache on load. TvDetail owns episode tracking (TvEpisodes rail/list, episodeProgress.ts aired/next-up rules). Movie/TV pages add WatchRail (where to watch, fetched separately in the browser's region, watchRegion.ts).
 │       │   ├── demo/           guest-only demo shelf: DEMO_ITEMS plan + bundled demoCards.json fixture (scripts/demo-fixture.mjs), GuestEmptyShelf/GuestShelfNotice
 │       │   ├── lists/          automatic lists (/lists index + /lists/:id shelf/list view): predicate-defined, never stored or synced
 │       │   ├── media/          the shared item-editing layer: per-media status labels/subsets (status.ts), LogTarget + newLibraryItem (libraryActions.ts), StatusControl/LogPopover/LogModal/useLogPopover, MediaCover
@@ -51,7 +52,7 @@ packages/
 └── server/  @tsundo/server  Hono on @hono/node-server
     └── src/
         ├── index.ts   loads .env, initDb(), createApp(), serve()
-        ├── app.ts     route wiring: cors → /health → auth routes → images → auth gate → sync routes (library_items only) → games/movies/tv/books routes → static (prod)
+        ├── app.ts     route wiring: cors → /health → auth routes → images → auth gate → sync routes (library_items only) → games/movies/tv/books/people/watch routes → static (prod)
         ├── sync/
         │   ├── collection.ts   SyncCollection<TDoc> + equalDocs() conflict check — the generic pull/push/stream seam
         │   ├── library-items.ts  the one synced collection today (name 'library_items')
@@ -68,7 +69,9 @@ packages/
         ├── goodreads/      Goodreads client (autocomplete search JSON; book data parsed from the public book page's `__NEXT_DATA__` Apollo cache, falling back to internal AppSync GraphQL getBookPageData with a browser User-Agent; 10-min cool-down per route after an AWS WAF challenge; ~1s+jitter throttle; GOODREADS_APPSYNC_KEY / GOODREADS_USER_AGENT env overrides)
         ├── covers/         ThumbHash cover placeholders: size-independent cover keys + background hashing queue → cover_hashes
         ├── games/ movies/ tv/ books/   cache-first metadata endpoints per medium — search / batch-by-ids card / detail (by-slug for games, by-id elsewhere); row↔DTO mappers and upserts live directly in each routes.ts
-        └── people/         GET /api/people/by-id/:id — TMDB person + acting credits, cached whole as JSON in person_metadata (shared TTL; no card tier or search)
+        ├── people/         GET /api/people/by-id/:id — TMDB person + acting credits, cached whole as JSON in person_metadata (shared TTL; no card tier or search)
+        ├── justwatch/      JustWatch's unofficial GraphQL client (non-commercial use only): title search matched by TMDB id, offers per country, 1s throttle, 10-min cool-down on HTTP/network failure
+        └── watch/          GET /api/{movies,tv}/by-id/:id/watch?region= — JustWatch offers, falling back to TMDB watch/providers; cached per title+region in watch_availability (1-day TTL, stale-while-revalidate)
 ```
 
 **`shared` is load-bearing.** `LibraryItem`'s shape, its RxDB schema, its zod
@@ -300,7 +303,7 @@ headers link to the matching group list ("See all").
 - `packages/client/src/features/*` — one directory per screen (`library`, `search`, `detail`) plus `media/` (the shared status/log editing layer + per-media labels) and `games/` (game-only cover/platform visuals); each screen owns its own effects/local state, no shared feature-level state store.
 - `packages/server/src/sync` — generic pull/push/stream machinery, keyed by a `SyncCollection<TDoc>` descriptor; today only `library_items` uses it.
 - `packages/server/src/db` — Kysely + better-sqlite3, numbered migrations, seq counters.
-- `packages/server/src/{igdb,tmdb,goodreads}` — external API clients (throttling, retries, card/detail field handling per source).
+- `packages/server/src/{igdb,tmdb,goodreads,justwatch}` — external API clients (throttling, retries, card/detail field handling per source).
 - `packages/server/src/{games,movies,tv,books}` — cache-first metadata endpoints per medium; row↔DTO mappers and upsert helpers live in each `routes.ts`.
 - `packages/server/src/auth` — single-user password/session auth.
 - `scripts/` — dev-only Node scripts (`seed.mjs`, `screenshot.mjs`, `demo-fixture.mjs`) that drive a _running_ dev instance; not part of the build.
@@ -378,7 +381,7 @@ Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|type
 
 ## Integration additions
 
-See `docs/integrations.md` for public browsing quotas/CORS, private iCal feeds,
+See `docs/integrations.md` for public browsing quotas/CORS, where to watch (JustWatch with TMDB fallback), private iCal feeds,
 the token-gated public logbook feed (`server/src/logbook/`, any-origin CORS on `/api/public/*`),
 Apprise reminders, scheduled Trakt/BookOrbit/Steam imports, and recommendations.
 Integration state is server-only (`calendar_subscription`, `logbook_feed`, `notification_settings`,

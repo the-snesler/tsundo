@@ -92,6 +92,13 @@ export type {
   BookSeries,
 } from "./books.js";
 export type { PersonCredit, PersonDetail } from "./people.js";
+export { WATCH_OFFER_KINDS, localeRegion, parseRegion } from "./watch.js";
+export type {
+  WatchAvailability,
+  WatchOffer,
+  WatchOfferKind,
+  WatchProvider,
+} from "./watch.js";
 export { DEFAULT_LIBRARY_THEME, LIBRARY_THEMES } from "./settings.js";
 export type {
   LibraryTheme,
