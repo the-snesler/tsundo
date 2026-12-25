@@ -372,7 +372,9 @@ function SsoForm({
   setResult: (result: SsoResult) => void;
   onChanged: () => Promise<void>;
 }) {
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const needsPassword = !linked && hasPassword;
   const form = useRef<HTMLFormElement>(null);
 
   // Back from the provider, the page would open far above the outcome.
@@ -390,7 +392,7 @@ function SsoForm({
         await unlinkSso();
         await onChanged();
         setResult({ message: "Unlinked." });
-      } else await startSso("link");
+      } else await startSso("link", password);
     } catch (error) {
       setResult({ error: credentialError(error) });
     } finally {
@@ -403,16 +405,29 @@ function SsoForm({
       <h3 className="text-sm font-medium text-ink">Single sign-on</h3>
       <p className="mt-1 text-sm break-words text-muted">
         {!linked
-          ? `Link your ${label} login to use it instead of your password.`
+          ? `Link your ${label} login to use it as well as your password.`
           : `Linked to ${label}${email ? ` as ${email}` : ""}. ${
               hasPassword
                 ? "You can log in with it or with your password."
                 : "It is your only way to log in. Set a password to be able to unlink it."
             }`}
       </p>
+      {needsPassword && (
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <Field label="Current password">
+            <input
+              type="password"
+              value={password}
+              autoComplete="current-password"
+              onChange={(event) => setPassword(event.target.value)}
+              className={inputClass}
+            />
+          </Field>
+        </div>
+      )}
       <SubmitRow
         busy={busy}
-        disabled={linked && !hasPassword}
+        disabled={(linked && !hasPassword) || (needsPassword && !password)}
         label={linked ? `Unlink ${label}` : `Link ${label}`}
         message={result.message ?? null}
         error={result.error ?? null}

@@ -23,6 +23,9 @@ import type { ImportService } from "./imports/service.js";
  * forgets its user finds a row to leak.
  */
 process.env.DATABASE_URL = "sqlite://:memory:";
+// Every request comes from its own address, so none runs into a rate limit.
+process.env.TRUST_PROXY = "1";
+let requests = 0;
 process.env.REGISTRATION = "open";
 
 interface Account {
@@ -53,6 +56,7 @@ async function call(
   return app.request(path, {
     method,
     headers: {
+      "x-forwarded-for": `test-${requests++}`,
       ...(account ? { authorization: `Bearer ${account.token}` } : {}),
       ...(body === undefined ? {} : { "content-type": "application/json" }),
     },
@@ -471,7 +475,10 @@ describe("single sign-on", () => {
       by,
       "POST",
       "/api/auth/oidc/start",
-      { intent: by ? "link" : "login" },
+      {
+        intent: by ? "link" : "login",
+        currentPassword: by === alice ? "alice-password" : "bob-password",
+      },
     );
     const authorize = await app.request(url);
     const atProvider = await fetch(authorize.headers.get("location")!, {

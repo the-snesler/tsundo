@@ -132,6 +132,8 @@ export default function App() {
         // Another tab signed in meanwhile, and so did this one.
         else if (!currentSession()) void monitor.check();
       } catch (error) {
+        // Another tab signed in meanwhile: no reason to show a login form.
+        if (currentSession()) return;
         setSsoProblem(errorMessage(error));
         show("login");
         refreshAuthOptions();

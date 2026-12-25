@@ -152,6 +152,9 @@ export async function createFirstUser(
   // Data left without its account (its row deleted by hand to redo setup)
   // belongs to whoever sets the instance up again. Integrations count too:
   // otherwise a feed or import would live on where nobody can turn it off.
+  // Logins do not: an old one must not open the new account, nor stay taken.
+  await sql`DELETE FROM user_identities
+    WHERE user_id NOT IN (SELECT id FROM users)`.execute(database);
   const orphan = await sql<{ user_id: string }>`
     SELECT user_id FROM library_items
     UNION ALL SELECT user_id FROM import_connections
@@ -220,6 +223,15 @@ export async function verifyLogin(
   if (!row?.password_hash) return null;
   if (!(await verifyPassword(password, row.password_hash))) return null;
   return toAuthUser(row);
+}
+
+/** Whether the credentials may be changed. Without a password, as for someone
+ *  who only uses single sign-on, there is none to ask for. */
+export async function allowsChange(
+  currentHash: string | null,
+  currentPassword: string,
+): Promise<boolean> {
+  return currentHash === null || verifyPassword(currentPassword, currentHash);
 }
 
 export async function getPasswordHash(

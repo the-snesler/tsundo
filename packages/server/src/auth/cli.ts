@@ -88,6 +88,13 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
           `Password reset for ${account.username}, who is now signed out everywhere.`,
         );
         if (!chosen) io.print(`New password: ${password}`);
+        const { issuers } = (await listAccounts(database)).find(
+          ({ id }) => id === account.id,
+        )!;
+        if (issuers.length > 0)
+          io.print(
+            `Their linked login at ${issuers.join(", ")} still works. If it is not theirs, they can unlink it in Settings.`,
+          );
         return 0;
       }
       if (!values.yes)

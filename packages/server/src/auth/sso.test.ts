@@ -135,7 +135,12 @@ class Browser {
 }
 
 const start = (by?: Session) =>
-  ok<SsoStart>("POST", "oidc/start", { intent: by ? "link" : "login" }, by);
+  ok<SsoStart>(
+    "POST",
+    "oidc/start",
+    { intent: by ? "link" : "login", currentPassword: PASSWORD },
+    by,
+  );
 /** The fragment the client is opened with. */
 function fragment(location: string) {
   const url = new URL(location);
@@ -579,6 +584,36 @@ describe("checking the provider's answer", () => {
     ])
       expect(logged()).not.toContain(secret);
   });
+
+  it("logs neither a broken body nor what a visitor puts in the callback", async () => {
+    const { url } = await start();
+    const browser = new Browser();
+    const callback = new URL(await browser.toCallback(url));
+    const original = globalThis.fetch;
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (...args) =>
+        (args[1]?.method ?? "GET") === "POST"
+          ? new Response('{"access_token":SECRETTOK', {
+              headers: { "content-type": "application/json" },
+            })
+          : original(...args),
+      );
+    try {
+      await browser.open(callback.href);
+    } finally {
+      fetch.mockRestore();
+    }
+    expect(logged()).toContain("not valid JSON");
+    expect(logged()).not.toContain("SECRET");
+
+    const second = new URL(await browser.toCallback((await start()).url));
+    second.searchParams.delete("code");
+    second.searchParams.set("error", "bad\u001b[2Jnews\u009b");
+    await browser.open(second.href);
+    expect(logged()).toContain("bad [2Jnews");
+    expect(logged()).not.toMatch(/[\u001b\u009b]/);
+  });
 });
 
 describe("a provider in trouble", () => {
@@ -688,6 +723,41 @@ describe("linking in settings", () => {
     // And a link never turns into a sign-in.
     expect(await identities()).toHaveLength(1);
     expect(await sessions()).toBe(2);
+  });
+
+  it("takes the password too, within the login rate limit", async () => {
+    const attempt = async (currentPassword?: string) =>
+      (
+        await call(
+          "POST",
+          "oidc/start",
+          { intent: "link", currentPassword },
+          sam,
+        )
+      ).status;
+    expect(await attempt()).toBe(403);
+    expect(await attempt("wrong")).toBe(403);
+    expect(await attempt(PASSWORD)).toBe(200);
+    for (let i = 0; i < 2; i++) await call("POST", "login", {});
+    expect(await attempt(PASSWORD)).toBe(429);
+    // Logging in this way takes no password, so it goes on.
+    await start();
+  });
+
+  it("forgets the logins of an account removed by hand", async () => {
+    provider.user = { sub: "old" };
+    await exchange(sam);
+    // Its data goes to whoever sets up again; its way in does not.
+    await database
+      .insertInto("calendar_subscription")
+      .values({ user_id: sam.user.id, token_hash: "h", created_at: 1 })
+      .execute();
+    await database.deleteFrom("users").execute();
+    serve();
+    const next = await setup("Next");
+    expect(next.user.id).toBe(sam.user.id);
+    expect(await identities()).toEqual([]);
+    expect((await exchange()).body).toHaveProperty("choose");
   });
 
   it("does not turn a login into a link for whoever is signed in", async () => {

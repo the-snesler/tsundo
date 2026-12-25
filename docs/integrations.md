@@ -60,6 +60,8 @@ docker compose exec app node dist/cli.js delete-user sam --yes
 - `reset-password` prints a new random password and signs the user out
   everywhere; they can change it in Settings. To choose it yourself, pipe it in:
   `… | docker compose exec -T app node dist/cli.js reset-password sam --password-stdin`.
+  A linked single sign-on login keeps working. If someone else may have linked
+  it, unlink it in Settings after resetting the password.
 - `delete-user` removes the account with its library, feeds, reminders and
   imports. It cannot be undone, so back up the database first. Copies already in
   that person's browsers stay there but no longer sync. After the last account
@@ -92,14 +94,15 @@ work at other addresses of the same server, such as its LAN IP.
 - Accounts are never matched by email. Tsundo ignores `email_verified`, which
   authentik reports as false by default since 2025.10. The email is only stored
   and shown in Settings.
-- Settings, Account links and unlinks a login. An account made by single sign-on
+- Settings, Account links and unlinks a login. Linking asks for the current
+  password. An account made by single sign-on
   has no password; its owner can set one there, and must before unlinking.
 
 ### authentik
 
 1. In the admin interface, open **Applications > Applications** and create an
    application together with a provider. Name it Tsundo, with the slug `tsundo`.
-2. Choose **OAuth2/OpenID** as the provider type, and set:
+2. Choose **OAuth2/OIDC** as the provider type, and set:
    - **Authorization flow**: the implicit consent one, unless users should confirm
      each login.
    - **Client type**: Confidential. Copy the client ID and secret.
