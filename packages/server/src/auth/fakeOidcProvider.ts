@@ -31,6 +31,10 @@ export class FakeOidcProvider {
   metadata: object = {};
   /** Signs with a key that is not published. */
   forgeSignature = false;
+  /** What id tokens claim to be signed with. */
+  algorithm = "RS256";
+  /** Answers every request with this HTTP error instead. */
+  status: 404 | 503 | null = null;
   /** Requests received, as "METHOD last-path-segment". */
   readonly requests: string[] = [];
 
@@ -66,6 +70,7 @@ export class FakeOidcProvider {
     const url = (path: string) => this.issuer + path;
     app.use("*", async (c, next) => {
       this.requests.push(`${c.req.method} ${c.req.path.split("/").at(-1)}`);
+      if (this.status) return c.text("no", this.status);
       await next();
     });
     app.get(`${base}/.well-known/openid-configuration`, (c) =>
@@ -153,7 +158,7 @@ export class FakeOidcProvider {
 
   #sign(claims: object): string {
     const { privateKey } = this.forgeSignature ? newKey() : this.#key;
-    const content = `${encode({ alg: "RS256", kid: "key-1" })}.${encode(claims)}`;
+    const content = `${encode({ alg: this.algorithm, kid: "key-1" })}.${encode(claims)}`;
     const signature = createSign("RSA-SHA256").update(content).sign(privateKey);
     return `${content}.${signature.toString("base64url")}`;
   }

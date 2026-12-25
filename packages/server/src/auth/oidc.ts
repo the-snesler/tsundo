@@ -222,7 +222,9 @@ function text(value: unknown): string | null {
 }
 
 function report(during: string, problem: string): void {
-  console.error(`[sso] ${during}: ${problem.replace(/\s+/g, " ")}`);
+  console.error(
+    `[sso] ${during}: ${problem.replace(/\s+/g, " ").slice(0, 500)}`,
+  );
 }
 
 /** Logs what went wrong and says what to tell the user. */
@@ -245,8 +247,11 @@ function reasonFor(error: unknown): SsoError | null {
   if (error instanceof client.ResponseBodyError)
     return error.error === "invalid_grant" ? "failed" : "misconfigured";
   for (const cause of causes(error)) {
-    if (cause instanceof Response && cause.status >= 500) return "unavailable";
+    if ((httpStatus(cause) ?? 0) >= 500) return "unavailable";
     if (!(cause instanceof Error)) continue;
+    // Such as authentik's HS256 when the provider has no signing key.
+    if ((cause as { code?: unknown }).code === "OAUTH_UNSUPPORTED_OPERATION")
+      return "misconfigured";
     if (
       cause.name === "TimeoutError" ||
       (cause instanceof TypeError && cause.message === "fetch failed")
@@ -254,6 +259,13 @@ function reasonFor(error: unknown): SsoError | null {
       return "unavailable";
   }
   return null;
+}
+
+/** The status, if this is a response. Not by `instanceof`: the HTTP server
+ *  replaces the global `Response` with a class of its own. */
+function httpStatus(cause: unknown): number | null {
+  const { status } = cause as { status?: unknown };
+  return typeof status === "number" ? status : null;
 }
 
 /** An error and what caused it, outermost first. */
@@ -276,7 +288,8 @@ function describe(error: unknown): string {
     return `the provider answered ${error.error}${error.error_description ? ` (${error.error_description})` : ""}`;
   const parts: string[] = [];
   for (const cause of causes(error)) {
-    if (cause instanceof Response) parts.push(`HTTP ${cause.status}`);
+    const status = httpStatus(cause);
+    if (status !== null) parts.push(`HTTP ${status}`);
     else if (cause instanceof Error) {
       const { code } = cause as { code?: unknown };
       parts.push(

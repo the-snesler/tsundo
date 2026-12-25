@@ -613,6 +613,22 @@ describe("a provider in trouble", () => {
     );
   });
 
+  it("counts as down when it answers with a server error", async () => {
+    provider.status = 503;
+    await startFails("unavailable");
+    expect(logged()).toContain("HTTP 503");
+    provider.status = 404;
+    await startFails("misconfigured");
+    expect(logged()).toContain("HTTP 404");
+  });
+
+  it("must sign with a published key, as authentik does once given one", async () => {
+    provider.metadata = { id_token_signing_alg_values_supported: ["HS256"] };
+    provider.algorithm = "HS256";
+    expect((await arrive()).error).toBe("misconfigured");
+    expect(logged()).toContain("HS256");
+  });
+
   it("must publish exactly the configured issuer", async () => {
     config = { ...config, issuer: provider.issuer.replace(/\/$/, "") };
     serve();
