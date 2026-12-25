@@ -223,7 +223,8 @@ function text(value: unknown): string | null {
 
 function report(during: string, problem: string): void {
   console.error(
-    `[sso] ${during}: ${problem.replace(/\s+/g, " ").slice(0, 500)}`,
+    // Anybody can send an error to the callback: no escapes for the terminal.
+    `[sso] ${during}: ${problem.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").slice(0, 500)}`,
   );
 }
 
@@ -290,6 +291,8 @@ function describe(error: unknown): string {
   for (const cause of causes(error)) {
     const status = httpStatus(cause);
     if (status !== null) parts.push(`HTTP ${status}`);
+    // Its message quotes the body, which may hold tokens.
+    else if (cause instanceof SyntaxError) parts.push("not valid JSON");
     else if (cause instanceof Error) {
       const { code } = cause as { code?: unknown };
       parts.push(

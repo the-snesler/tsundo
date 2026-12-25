@@ -12,7 +12,13 @@ import type { Kysely } from "kysely";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Database } from "../db/types.js";
 import { createRateLimit } from "../security.js";
-import { hasUsers, USERNAME_TAKEN, verifyLogin } from "./accounts.js";
+import {
+  allowsChange,
+  getPasswordHash,
+  hasUsers,
+  USERNAME_TAKEN,
+  verifyLogin,
+} from "./accounts.js";
 import {
   createLinkedUser,
   findLinkedUser,
@@ -82,7 +88,16 @@ interface Flow extends Origin, AuthorizationChecks {
 export function registerSsoRoutes(
   app: Hono,
   database: Kysely<Database>,
-  { config, trustProxy }: { config: OidcConfig; trustProxy?: boolean },
+  {
+    config,
+    trustProxy,
+    checkLoginLimit,
+  }: {
+    config: OidcConfig;
+    trustProxy?: boolean;
+    /** The quota for trying passwords, shared with ordinary logins. */
+    checkLoginLimit: ReturnType<typeof createRateLimit>;
+  },
 ): void {
   const provider = new OidcProvider(config);
   const flows = new OneTimeStore<Flow>({ ttlMs: FLOW_MS, max: MAX_PENDING });
@@ -127,9 +142,19 @@ export function registerSsoRoutes(
     createSession(database, userId, metaFromContext(c));
 
   app.post(`${BASE}/start`, async (c) => {
-    const linking = (await readBody(c))("intent") === "link";
+    const field = await readBody(c);
+    const linking = field("intent") === "link";
     const user = linking ? await caller(c) : null;
     if (linking && !user) return c.json({ error: "unauthorized" }, 401);
+    // Another way in, which outlives a new password: like any change of
+    // credentials it takes the current one, not just an open session.
+    const hash = user && (await getPasswordHash(database, user.id));
+    if (hash) {
+      const limited = checkLoginLimit(c);
+      if (limited) return limited;
+      if (!(await allowsChange(hash, field("currentPassword"))))
+        return c.json({ error: "invalid password" }, 403);
+    }
     if (!(await hasUsers(database))) return refuse(c, "setup", 409);
     let trip;
     try {
@@ -229,8 +254,9 @@ export function registerSsoRoutes(
     return c.json({ token: await signIn(c, user.id), user }, 201);
   });
 
-  // Rate limited together with ordinary logins, being one.
   app.post(`${BASE}/login`, async (c) => {
+    const limited = checkLoginLimit(c);
+    if (limited) return limited;
     const ticket = (await readBody(c))("ticket");
     const identity = tickets.get(ticket);
     if (!identity) return refuse(c, "expired", 410);

@@ -3,6 +3,7 @@ import {
   AuthRequestError,
   authFetch,
   changePassword,
+  finishSsoLogin,
   loginAccount,
   logout,
   signUpAccount,
@@ -299,6 +300,24 @@ describe("credential requests", () => {
       adoptStoredSession();
       await answer();
       expect(currentSession()).toEqual({ token: "eve-new", userId: "u1" });
+    });
+
+    it("offers no first-login choice once another tab signed in", async () => {
+      const pending = Promise.withResolvers<Response>();
+      vi.stubGlobal("fetch", vi.fn().mockReturnValue(pending.promise));
+      const finish = finishSsoLogin({
+        intent: "login",
+        code: "code",
+        verifier: "verifier",
+        error: "expired",
+      });
+      storeElsewhere(bob);
+      adoptStoredSession();
+      pending.resolve(
+        Response.json({ choose: { ticket: "t", label: "SSO", username: "" } }),
+      );
+      expect(await finish).toBeNull();
+      expect(currentSession()).toEqual(bob);
     });
 
     it("does not sign in once the form was left", async () => {

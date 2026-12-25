@@ -12,6 +12,7 @@ import { db as defaultDb } from "../db/index.js";
 import type { Database } from "../db/types.js";
 import { createRateLimit, isPublicCatalogRequest } from "../security.js";
 import {
+  allowsChange,
   createFirstUser,
   createUser,
   getPasswordHash,
@@ -23,7 +24,7 @@ import {
 } from "./accounts.js";
 import { linkedAccount } from "./identities.js";
 import type { OidcConfig } from "./oidc.js";
-import { hashPassword, verifyPassword } from "./passwords.js";
+import { hashPassword } from "./passwords.js";
 import {
   createSession,
   metaFromContext,
@@ -81,24 +82,26 @@ export function registerAuthRoutes(
   } = {},
 ): void {
   const { trustProxy, registrationOpen = false, oidc = null } = options;
-  for (const paths of [
-    // One quota: both try a username and password.
-    ["login", "oidc/login"],
-    ["setup"],
-    ["signup"],
-    ["password"],
-    ["username"],
-  ]) {
-    const checkLimit = createRateLimit({ limit: 5, trustProxy });
-    for (const path of paths)
-      app.use(`/api/auth/${path}`, async (c, next) => {
-        if (c.req.method !== "POST") return next();
-        const limited = checkLimit(c);
-        if (limited) return limited;
-        return next();
-      });
-  }
-  if (oidc) registerSsoRoutes(app, database, { config: oidc, trustProxy });
+  const limitAttempts = () => createRateLimit({ limit: 5, trustProxy });
+  // Shared with single sign-on, which takes passwords too, to link accounts.
+  const checkLoginLimit = limitAttempts();
+  for (const [path, checkLimit] of [
+    ["login", checkLoginLimit],
+    ["setup", limitAttempts()],
+    ["signup", limitAttempts()],
+    ["password", limitAttempts()],
+    ["username", limitAttempts()],
+  ] as const)
+    app.use(`/api/auth/${path}`, async (c, next) => {
+      if (c.req.method !== "POST") return next();
+      return checkLimit(c) ?? next();
+    });
+  if (oidc)
+    registerSsoRoutes(app, database, {
+      config: oidc,
+      trustProxy,
+      checkLoginLimit,
+    });
 
   app.get("/api/auth/status", async (c) => {
     const token = readToken(c);
@@ -341,13 +344,4 @@ export function createAuthMiddleware(
 
     return next();
   };
-}
-
-/** Whether the credentials may be changed. Without a password, as for someone
- *  who only uses single sign-on, there is none to ask for. */
-async function allowsChange(
-  currentHash: string | null,
-  currentPassword: string,
-): Promise<boolean> {
-  return currentHash === null || verifyPassword(currentPassword, currentHash);
 }

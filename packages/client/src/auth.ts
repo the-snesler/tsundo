@@ -117,10 +117,14 @@ export async function changeUsername(
   );
 }
 
-/** Leaves for the sign-in provider, to log in or to link the signed-in account. */
-export async function startSso(intent: SsoIntent): Promise<void> {
+/** Leaves for the sign-in provider, to log in or to link the signed-in account,
+ *  which takes its password if it has one. */
+export async function startSso(
+  intent: SsoIntent,
+  currentPassword = "",
+): Promise<void> {
   const stillWanted = beginSignIn();
-  const request = jsonBody({ intent });
+  const request = jsonBody({ intent, currentPassword });
   const start = await readAnswer<SsoStart>(
     await (intent === "link"
       ? authFetch("/api/auth/oidc/start", request)
@@ -142,7 +146,8 @@ function exchangeRequest({ code, verifier, error }: SsoReturn): RequestInit {
 }
 
 /** Completes a login that is back from the provider. Someone without a linked
- *  account gets a choice to make instead of a session. */
+ *  account gets a choice to make instead of a session, unless the sign-in is no
+ *  longer wanted by then. */
 export async function finishSsoLogin(
   returned: SsoReturn,
 ): Promise<SsoChoice | null> {
@@ -150,7 +155,7 @@ export async function finishSsoLogin(
   const answer = await readAnswer<TokenResponse | { choose: SsoChoice }>(
     await fetch("/api/auth/oidc/exchange", exchangeRequest(returned)),
   );
-  if ("choose" in answer) return answer.choose;
+  if ("choose" in answer) return stillWanted() ? answer.choose : null;
   await acceptSession(answer, stillWanted);
   return null;
 }
