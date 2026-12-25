@@ -8,6 +8,7 @@ export const GUEST_SETTINGS: UserSettings = {
   libraryTheme: "classic",
   showProgressBars: false,
   separateWishlist: false,
+  publicProfile: false,
 };
 
 const cacheKey = (scope: UserScope) => scopedKey(scope, "settings");

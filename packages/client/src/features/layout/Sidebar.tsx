@@ -14,6 +14,7 @@ import IconSparkles from "~icons/tabler/sparkles";
 
 import IconHome from "~icons/tabler/home";
 import { TruncatedText } from "../../components/Tooltip";
+import { profileHref } from "../profile/profileLinks";
 
 const MEDIA_NAV = [
   { type: "movie", label: "Movies", icon: IconMovie },
@@ -27,6 +28,7 @@ export function Sidebar({
   onLogin,
   authenticated,
   username,
+  publicProfile,
   open = false,
   onClose,
 }: {
@@ -34,6 +36,8 @@ export function Sidebar({
   onLogin: () => void;
   authenticated: boolean;
   username: string;
+  /** Whether the user's name links to their profile. */
+  publicProfile: boolean;
   open?: boolean;
   onClose?: () => void;
 }) {
@@ -41,6 +45,18 @@ export function Sidebar({
   const [searchParams] = useSearchParams();
   const activeType =
     location.pathname === "/" ? searchParams.get("type") : null;
+  const user = (
+    <>
+      <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-well font-display text-sm font-semibold text-accent ring-1 ring-divider">
+        {username.charAt(0).toUpperCase()}
+      </div>
+      <div className="min-w-0 flex-1">
+        <TruncatedText as="div" className="text-sm font-medium text-ink">
+          {username}
+        </TruncatedText>
+      </div>
+    </>
+  );
 
   return (
     <>
@@ -124,17 +140,18 @@ export function Sidebar({
         <div className="border-t border-divider p-3">
           {authenticated ? (
             <div className="flex items-center gap-3 rounded-lg px-2 py-1.5">
-              <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-well font-display text-sm font-semibold text-accent ring-1 ring-divider">
-                {username.charAt(0).toUpperCase()}
-              </div>
-              <div className="min-w-0 flex-1">
-                <TruncatedText
-                  as="div"
-                  className="text-sm font-medium text-ink"
+              {publicProfile ? (
+                <Link
+                  to={profileHref(username)}
+                  onClick={onClose}
+                  aria-label={`${username}: your public profile`}
+                  className="-m-1 flex min-w-0 flex-1 items-center gap-3 rounded-md p-1 hover:bg-well"
                 >
-                  {username}
-                </TruncatedText>
-              </div>
+                  {user}
+                </Link>
+              ) : (
+                user
+              )}
               <Link
                 to="/settings"
                 onClick={onClose}
