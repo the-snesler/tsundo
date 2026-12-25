@@ -530,7 +530,7 @@ describe("persisted import jobs", () => {
     };
     await db
       .insertInto("library_items")
-      .values(libraryItemDocToRow(deleted, 1))
+      .values(libraryItemDocToRow("u1", deleted, 1))
       .execute();
     initSequence("library_items", 1);
     const load = vi.fn(async () => ({
@@ -539,7 +539,7 @@ describe("persisted import jobs", () => {
       warnings: [],
     }));
     const service = new ImportService(db, load);
-    const saved = await service.save("trakt", {
+    const saved = await service.save("u1", "trakt", {
       enabled: true,
       schedule: "0 3 * * *",
       account: "reader",
@@ -557,12 +557,13 @@ describe("persisted import jobs", () => {
       .execute();
     expect(rows[0]).toMatchObject({ id: "movie:1", seq: 2, deleted: 0 });
     expect(rows[1]).toMatchObject({ id: "movie:2", seq: 1, deleted: 1 });
-    await service.run("trakt");
+    await service.run("u1", "trakt");
     expect(
-      (await service.list()).find((row) => row.source === "trakt")?.lastResult,
+      (await service.list("u1")).find((row) => row.source === "trakt")
+        ?.lastResult,
     ).toMatchObject({ added: 0, updated: 0, skipped: 2 });
-    await service.disconnect("trakt");
-    expect((await service.list())[0].hasApiKey).toBe(false);
+    await service.disconnect("u1", "trakt");
+    expect((await service.list("u1"))[0].hasApiKey).toBe(false);
   });
   it("checks imported shows' progress right after the import", async () => {
     const db = await database();
@@ -584,15 +585,15 @@ describe("persisted import jobs", () => {
       }),
       tvProgress,
     );
-    await service.save("trakt", {
+    await service.save("u1", "trakt", {
       enabled: false,
       schedule: "",
       account: "reader",
       baseUrl: "",
       apiKey: "secret",
     });
-    await service.run("trakt");
-    expect(tvProgress).toHaveBeenCalledWith(db, ["tv:9"]);
+    await service.run("u1", "trakt");
+    expect(tvProgress).toHaveBeenCalledWith(db, "u1", ["tv:9"]);
   });
   it("rolls back malformed source data and resets interrupted jobs after restart", async () => {
     const db = await database();
@@ -601,28 +602,32 @@ describe("persisted import jobs", () => {
       skipped: 0,
       warnings: [],
     }));
-    await service.save("trakt", {
+    await service.save("u1", "trakt", {
       enabled: false,
       schedule: "",
       account: "reader",
       baseUrl: "",
       apiKey: "secret",
     });
-    await expect(service.run("trakt")).rejects.toThrow();
+    await expect(service.run("u1", "trakt")).rejects.toThrow();
     expect(await db.selectFrom("library_items").selectAll().execute()).toEqual(
       [],
     );
-    expect((await service.list())[0]).toMatchObject({
+    expect((await service.list("u1"))[0]).toMatchObject({
       running: false,
       lastError: expect.any(String),
     });
     await db.updateTable("import_connections").set({ running: 1 }).execute();
     await service.resetInterrupted();
-    expect((await service.list())[0].lastError).toContain("restart");
+    expect((await service.list("u1"))[0].lastError).toContain("restart");
   });
   it("rejects bad settings and run requests without a saved source", async () => {
     const service = new ImportService(await database());
     const app = new Hono();
+    app.use("/api/*", async (c, next) => {
+      c.set("user", { id: "u1", username: "one", isAdmin: true });
+      await next();
+    });
     registerImportRoutes(app, service);
     expect(
       (await app.request("/api/imports/trakt/run", { method: "POST" })).status,
@@ -643,7 +648,7 @@ describe("persisted import jobs", () => {
       ).status,
     ).toBe(400);
     await expect(
-      service.save("bookorbit", {
+      service.save("u1", "bookorbit", {
         enabled: false,
         schedule: "",
         account: "",
@@ -651,6 +656,122 @@ describe("persisted import jobs", () => {
         accessToken: "token",
       }),
     ).rejects.toThrow();
+  });
+});
+
+describe("import queue", () => {
+  /** Sources that load only when released, recording who started when. */
+  async function queue() {
+    const db = await database();
+    const started: string[] = [];
+    const releases = new Map<string, () => void>();
+    const service = new ImportService(
+      db,
+      async (source, _config, _wants, userId) => {
+        const key = `${userId}:${source}`;
+        started.push(key);
+        await new Promise<void>((resolve) => releases.set(key, resolve));
+        return { items: [item], skipped: 0, warnings: [] };
+      },
+    );
+    for (const userId of ["u1", "u2"])
+      for (const source of ["trakt", "steam"] as const)
+        await service.save(userId, source, {
+          enabled: source === "trakt",
+          schedule: "0 3 * * *",
+          account: source === "steam" ? "76561198000000000" : "reader",
+          baseUrl: "",
+          apiKey: "secret",
+        });
+    const release = async (key: string) => {
+      await vi.waitFor(() => expect(releases.has(key)).toBe(true));
+      releases.get(key)!();
+      releases.delete(key);
+    };
+    const connection = async (userId: string, name = "trakt") =>
+      (await service.list(userId)).find((row) => row.source === name)!;
+    return { db, service, started, release, connection };
+  }
+
+  it("runs one import at a time in the order asked, across users and sources", async () => {
+    const { db, service, started, release, connection } = await queue();
+    const first = service.run("u1", "trakt");
+    const second = service.run("u2", "trakt");
+    const third = service.run("u1", "steam");
+    await expect(service.run("u2", "trakt")).rejects.toThrow("already");
+    await expect(service.preview("u1", "trakt")).rejects.toThrow("already");
+    await vi.waitFor(() => expect(started).toEqual(["u1:trakt"]));
+    // A queued import shows as running and holds its settings.
+    await vi.waitFor(async () =>
+      expect((await connection("u2")).running).toBe(true),
+    );
+    expect((await connection("u2")).lastRunAt).toBeNull();
+    await expect(service.disconnect("u2", "trakt")).rejects.toThrow();
+    // Another user's import blocks nothing else.
+    expect(service.isPending("u2", "steam")).toBe(false);
+    await service.disconnect("u2", "steam");
+
+    await release("u1:trakt");
+    await first;
+    await release("u2:trakt");
+    await second;
+    await release("u1:steam");
+    await third;
+    expect(started).toEqual(["u1:trakt", "u2:trakt", "u1:steam"]);
+    expect(
+      await db
+        .selectFrom("library_items")
+        .select(["user_id", "id"])
+        .orderBy("user_id")
+        .execute(),
+    ).toEqual([
+      { user_id: "u1", id: "movie:1" },
+      { user_id: "u2", id: "movie:1" },
+    ]);
+  });
+
+  it("keeps a scheduled slot that comes up during another user's import", async () => {
+    const { db, service, started, release } = await queue();
+    const manual = service.run("u1", "steam");
+    await vi.waitFor(() => expect(started).toEqual(["u1:steam"]));
+    const ticks = [service.tick(new Date("2026-10-17T03:00:00Z"))];
+    await vi.waitFor(() => expect(service.isPending("u2", "trakt")).toBe(true));
+    // The minute has passed by the time the queue gets there.
+    ticks.push(service.tick(new Date("2026-10-17T03:00:30Z")));
+    ticks.push(service.tick(new Date("2026-10-17T03:01:00Z")));
+    await release("u1:steam");
+    await release("u1:trakt");
+    await release("u2:trakt");
+    await Promise.all([manual, ...ticks]);
+    expect(started).toEqual(["u1:steam", "u1:trakt", "u2:trakt"]);
+    const slots = await db
+      .selectFrom("import_connections")
+      .select("last_slot")
+      .where("source", "=", "trakt")
+      .execute();
+    expect(slots.map((row) => row.last_slot)).toEqual(
+      Array(2).fill(Date.parse("2026-10-17T03:00:00Z") / 60_000),
+    );
+  });
+
+  it("finishes the running import on shutdown and turns queued ones away", async () => {
+    const { service, started, release, connection } = await queue();
+    const running = service.run("u1", "trakt");
+    const queued = service.run("u2", "trakt");
+    const turnedAway = expect(queued).rejects.toThrow("restart");
+    await vi.waitFor(() => expect(started).toEqual(["u1:trakt"]));
+    const stopped = service.stop();
+    await expect(service.run("u1", "steam")).rejects.toThrow("shutting down");
+    await release("u1:trakt");
+    await stopped;
+    expect(await running).toMatchObject({ added: 1 });
+    await turnedAway;
+    expect(started).toEqual(["u1:trakt"]);
+    expect(await connection("u2")).toMatchObject({
+      running: false,
+      lastRunAt: null,
+      lastError: expect.stringContaining("restart") as string,
+    });
   });
 });
 
@@ -680,7 +801,7 @@ describe("import policies", () => {
       skipped: 0,
       warnings: [],
     }));
-    await service.save("steam", {
+    await service.save("u1", "steam", {
       enabled: false,
       schedule: "",
       account: "76561198000000000",
@@ -701,7 +822,7 @@ describe("import policies", () => {
       game("backlogged"),
       { ...game("active"), sourceId: "8" },
     ]);
-    expect(await service.run("steam")).toMatchObject({
+    expect(await service.run("u1", "steam")).toMatchObject({
       added: 1,
       filtered: 1,
     });
@@ -752,24 +873,27 @@ describe("import policies", () => {
   it("adds new items and updates existing ones only when allowed", async () => {
     let incoming = [game("active", 1)];
     const { service, library } = await steam(() => incoming);
-    await service.save("steam", {
+    await service.save("u1", "steam", {
       enabled: false,
       schedule: "",
       account: "76561198000000000",
       baseUrl: "",
       policy: { ...everything, addNew: false },
     });
-    expect(await service.run("steam")).toMatchObject({ added: 0, filtered: 1 });
-    await service.save("steam", {
+    expect(await service.run("u1", "steam")).toMatchObject({
+      added: 0,
+      filtered: 1,
+    });
+    await service.save("u1", "steam", {
       enabled: false,
       schedule: "",
       account: "76561198000000000",
       baseUrl: "",
       policy: { ...everything, updateExisting: false },
     });
-    expect(await service.run("steam")).toMatchObject({ added: 1 });
+    expect(await service.run("u1", "steam")).toMatchObject({ added: 1 });
     incoming = [game("active", 5)];
-    expect(await service.run("steam")).toMatchObject({
+    expect(await service.run("u1", "steam")).toMatchObject({
       updated: 0,
       filtered: 1,
     });
@@ -779,24 +903,24 @@ describe("import policies", () => {
   it("moves statuses only when the source's status changes, or never", async () => {
     let incoming = [game("paused")];
     const { service, library, setStatus } = await steam(() => incoming);
-    await service.save("steam", {
+    await service.save("u1", "steam", {
       enabled: false,
       schedule: "",
       account: "76561198000000000",
       baseUrl: "",
       policy: everything,
     });
-    await service.run("steam");
+    await service.run("u1", "steam");
     // A status chosen by hand survives re-imports reporting the same state...
     await setStatus("backlogged");
-    await service.run("steam");
+    await service.run("u1", "steam");
     expect((await library())[0].status).toBe("backlogged");
     // ...until the source moves on.
     incoming = [game("active", 2)];
-    await service.run("steam");
+    await service.run("u1", "steam");
     expect((await library())[0].status).toBe("active");
 
-    await service.save("steam", {
+    await service.save("u1", "steam", {
       enabled: false,
       schedule: "",
       account: "76561198000000000",
@@ -805,7 +929,7 @@ describe("import policies", () => {
     });
     await setStatus("backlogged");
     incoming = [game("paused", 3)];
-    await service.run("steam");
+    await service.run("u1", "steam");
     expect((await library())[0]).toMatchObject({
       status: "backlogged",
       progressValue: 3,
@@ -815,6 +939,10 @@ describe("import policies", () => {
   it("follows saved defaults unless a source has its own policy", async () => {
     const { service, library } = await steam(() => [game("backlogged")]);
     const app = new Hono();
+    app.use("/api/*", async (c, next) => {
+      c.set("user", { id: "u1", username: "one", isAdmin: true });
+      await next();
+    });
     registerImportRoutes(app, service);
     expect(await (await app.request("/api/imports/defaults")).json()).toEqual(
       DEFAULT_IMPORT_POLICY,
@@ -829,8 +957,8 @@ describe("import policies", () => {
       400,
     );
     expect((await put(everything)).status).toBe(200);
-    expect(await service.run("steam")).toMatchObject({ added: 1 });
-    await service.save("steam", {
+    expect(await service.run("u1", "steam")).toMatchObject({ added: 1 });
+    await service.save("u1", "steam", {
       enabled: false,
       schedule: "",
       account: "76561198000000000",
@@ -838,9 +966,9 @@ describe("import policies", () => {
       policy: { ...everything, updateExisting: false },
     });
     expect(
-      (await service.list()).find((c) => c.source === "steam")?.policy,
+      (await service.list("u1")).find((c) => c.source === "steam")?.policy,
     ).toMatchObject({ updateExisting: false });
-    expect(await service.run("steam")).toMatchObject({ filtered: 1 });
+    expect(await service.run("u1", "steam")).toMatchObject({ filtered: 1 });
     expect(await library()).toHaveLength(1);
   });
 
@@ -851,7 +979,7 @@ describe("import policies", () => {
     ]);
     await sql`INSERT INTO game_metadata (igdb_id, name, genres, platforms, fetched_at)
       VALUES (8, 'Game Eight', '[]', '[]', 1)`.execute(db);
-    await service.run("steam");
+    await service.run("u1", "steam");
     expect(
       Object.fromEntries((await library()).map((doc) => [doc.id, doc.title])),
     ).toEqual({ "game:7": "Game 7", "game:8": "Game Eight" });
@@ -862,8 +990,8 @@ describe("import policies", () => {
       game("backlogged"),
       { ...game("active"), sourceId: "8", title: "Game 8" },
     ]);
-    await service.preview("steam");
-    const [, , steamRow] = await service.list();
+    await service.preview("u1", "steam");
+    const [, , steamRow] = await service.list("u1");
     expect(steamRow.lastPreview).toMatchObject({
       added: { inProgress: { count: 1, samples: ["Game 8"] } },
       updated: {},
@@ -873,7 +1001,7 @@ describe("import policies", () => {
     expect(await db.selectFrom("import_items").selectAll().execute()).toEqual(
       [],
     );
-    await service.run("steam");
-    expect((await service.list())[2].lastPreview).toBeNull();
+    await service.run("u1", "steam");
+    expect((await service.list("u1"))[2].lastPreview).toBeNull();
   });
 });

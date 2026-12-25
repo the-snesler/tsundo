@@ -42,9 +42,9 @@ const base: ReplicatedLibraryItem = {
 
 describe("libraryItemsSync", () => {
   it("inserts a new document and reads it back unchanged", async () => {
-    await sync.libraryItemsSync.upsert(base, 1);
+    await sync.libraryItemsSync.upsert("u1", base, 1);
 
-    const found = await sync.libraryItemsSync.fetchById("tv:1396");
+    const found = await sync.libraryItemsSync.fetchById("u1", "tv:1396");
 
     expect(found).toEqual(base);
   });
@@ -56,9 +56,9 @@ describe("libraryItemsSync", () => {
       updatedAt: base.updatedAt + 1,
     };
 
-    await sync.libraryItemsSync.upsert(withEpisodes, 2);
+    await sync.libraryItemsSync.upsert("u1", withEpisodes, 2);
 
-    const found = await sync.libraryItemsSync.fetchById("tv:1396");
+    const found = await sync.libraryItemsSync.fetchById("u1", "tv:1396");
 
     expect(found?.watchedEpisodes).toEqual({
       s1e1: "2024-01-01",
@@ -82,9 +82,9 @@ describe("libraryItemsSync", () => {
       _deleted: true,
     };
 
-    await sync.libraryItemsSync.upsert(updated, 3);
+    await sync.libraryItemsSync.upsert("u1", updated, 3);
 
-    const found = await sync.libraryItemsSync.fetchById("tv:1396");
+    const found = await sync.libraryItemsSync.fetchById("u1", "tv:1396");
 
     expect(found).toEqual(updated);
   });
@@ -120,13 +120,13 @@ describe("libraryItemsSync", () => {
   });
 
   it("fetchSince replaces rather than appends, and excludes rows at/before the cursor", async () => {
-    const sinceStart = await sync.libraryItemsSync.fetchSince(0, 10);
+    const sinceStart = await sync.libraryItemsSync.fetchSince("u1", 0, 10);
     const matching = sinceStart.filter((entry) => entry.doc.id === "tv:1396");
 
     expect(matching).toHaveLength(1);
     expect(matching[0]?.seq).toBe(3);
 
-    const sinceLatest = await sync.libraryItemsSync.fetchSince(3, 10);
+    const sinceLatest = await sync.libraryItemsSync.fetchSince("u1", 3, 10);
 
     expect(sinceLatest).toEqual([]);
   });

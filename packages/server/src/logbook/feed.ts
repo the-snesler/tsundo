@@ -70,7 +70,7 @@ export function dayFormatter(timeZone: string): Intl.DateTimeFormat | null {
 }
 
 /** The day `moment` falls on in the caller-supplied zone. The server never
- *  assumes its own zone is the owner's (see the shared `Moment`): the zone
+ *  assumes its own zone is the user's (see the shared `Moment`): the zone
  *  comes from the request, defaulting to UTC. */
 function momentDayIn(moment: Moment, format: Intl.DateTimeFormat): string {
   if (!isInstant(moment)) return moment;
@@ -94,13 +94,14 @@ function compareNewestFirst(
 }
 
 /**
- * The owner's logbook as the Logbook screen shows it (completions, plus each
- * show's episodes collapsed per day), newest first. Reads only owned items
+ * A user's logbook as the Logbook screen shows it (completions, plus each
+ * show's episodes collapsed per day), newest first. Reads only their items
  * and cached card metadata; never calls an upstream API. Notes, platforms
  * and every other library field stay private.
  */
 export async function readPublicLogbook(
   database: Kysely<Database>,
+  userId: string,
   {
     timeZone = "UTC",
     limit = DEFAULT_LIMIT,
@@ -121,6 +122,7 @@ export async function readPublicLogbook(
       "completions",
       "watched_episodes",
     ])
+    .where("user_id", "=", userId)
     .where("deleted", "=", 0);
   if (mediaType) query = query.where("media_type", "=", mediaType);
   const items = await query.execute();
@@ -132,6 +134,7 @@ export async function readPublicLogbook(
     database
       .selectFrom("library_items")
       .select(sql<number>`CAST(source_id AS INTEGER)`.as("source_id"))
+      .where("user_id", "=", userId)
       .where("media_type", "=", medium)
       .where("deleted", "=", 0);
   const [games, movies, shows, books] = await Promise.all([

@@ -33,25 +33,28 @@ export function shiftDay(day: string, days: number): string {
   return date.toISOString().slice(0, 10);
 }
 
-/** Reads only owned items and cached metadata. Never fetches an upstream API. */
+/** Reads only the user's items and cached metadata. Never fetches an upstream API. */
 export async function readCalendarEntries(
   database: Kysely<Database>,
+  userId: string,
   from = "0001-01-01",
   to = "9999-12-30",
 ): Promise<CalendarEntry[]> {
   const items = await database
     .selectFrom("library_items")
     .selectAll()
+    .where("user_id", "=", userId)
     .where("deleted", "=", 0)
     .execute();
   if (items.length === 0) return [];
 
   // Subqueries keep these cache reads scoped to the collection, including large
-  // search caches containing titles the owner never added.
+  // search caches containing titles the user never added.
   const ownedIds = (medium: string) =>
     database
       .selectFrom("library_items")
       .select(sql<number>`CAST(source_id AS INTEGER)`.as("source_id"))
+      .where("user_id", "=", userId)
       .where("media_type", "=", medium)
       .where("deleted", "=", 0);
   const [games, movies, books, shows] = await Promise.all([

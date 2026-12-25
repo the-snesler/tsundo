@@ -98,6 +98,8 @@ export async function runReleaseRefreshCycle(
 ): Promise<MediaType[]> {
   const rows = await database
     .selectFrom("library_items")
+    // One row per title, however many users planned it.
+    .distinct()
     .select(["media_type", "source_id"])
     .where("deleted", "=", 0)
     .where("status", "in", PLANNED_STATUSES)
