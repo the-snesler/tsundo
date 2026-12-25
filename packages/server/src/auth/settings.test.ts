@@ -143,6 +143,22 @@ describe("owner account and settings", () => {
     ).toHaveLength(1);
   });
 
+  it.each(["calendar_subscription", "logbook_feed"] as const)(
+    "gives a redone setup the %s its old account left behind",
+    async (table) => {
+      // With no library rows, only the integration still names the account.
+      await database
+        .insertInto(table)
+        .values({ user_id: "old-id", token_hash: "hash", created_at: 1 })
+        .execute();
+      const created = await post("/api/auth/setup", {
+        username: "Sam",
+        password: "pw",
+      });
+      expect(await created.json()).toMatchObject({ user: { id: "old-id" } });
+    },
+  );
+
   it("persists validated preferences", async () => {
     const token = await setup();
     const changed = await app.request("/api/settings", {

@@ -267,7 +267,10 @@ export class ImportService {
   /** Settles once every job queued so far has finished. Never rejects. */
   private tail: Promise<void> = Promise.resolve();
   /** The user's sources that are queued or running, by {@link jobKey}. */
-  private readonly pending = new Set<string>();
+  private readonly pending = new Map<string, JobState>();
+  /** Scheduled slots that came up while a preview held the source, by
+   *  {@link jobKey}. Queued as imports once the preview is done. */
+  private readonly deferredSlots = new Map<string, number>();
   private readonly loadSource: SourceLoader;
 
   constructor(
@@ -590,7 +593,7 @@ export class ImportService {
     if (this.pending.has(key))
       throw new Error("This source is already being imported.");
     // Up to the first await this is synchronous, so the queue is in call order.
-    this.pending.add(key);
+    this.pending.set(key, state);
     const turn = this.tail;
     const { promise: done, resolve: finish } = Promise.withResolvers<void>();
     this.tail = turn.then(() => done);
@@ -675,6 +678,10 @@ export class ImportService {
     } finally {
       this.pending.delete(key);
       finish();
+      const deferred = this.deferredSlots.get(key);
+      this.deferredSlots.delete(key);
+      if (deferred !== undefined)
+        void this.run(userId, source, deferred).catch(() => {});
     }
   }
 
@@ -688,7 +695,9 @@ export class ImportService {
   /**
    * Queues every import due this minute, for every user, and resolves once
    * they have run. Ticks may overlap: a slot is queued the minute it comes
-   * up, even while a long import of another user or source is running.
+   * up, even while a long import of another user or source is running. A
+   * source held by a preview imports after it, without being waited for. One
+   * already importing needs no second run.
    */
   async tick(now = new Date()): Promise<void> {
     if (this.stopping) return;
@@ -697,16 +706,19 @@ export class ImportService {
       .selectFrom("import_connections")
       .selectAll()
       .where("enabled", "=", 1)
-      .where("running", "=", IDLE)
       .execute();
     const due = rows.filter(
       (row) =>
         row.schedule && row.last_slot !== slot && parseCron(row.schedule)(now),
     );
     await Promise.all(
-      due.map((row) =>
-        this.run(row.user_id, row.source as ImportSource, slot).catch(() => {}),
-      ),
+      due.map(async (row) => {
+        const source = row.source as ImportSource;
+        const key = jobKey(row.user_id, source);
+        if (this.pending.get(key) === PREVIEWING)
+          this.deferredSlots.set(key, slot);
+        else await this.run(row.user_id, source, slot).catch(() => {});
+      }),
     );
   }
 

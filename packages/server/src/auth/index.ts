@@ -275,14 +275,17 @@ async function createFirstUser(
   username: string,
   password: string,
 ): Promise<AuthUser | null> {
-  // A library left without its account (its row deleted by hand to redo
-  // setup) belongs to whoever sets the instance up again.
-  const orphan = await database
-    .selectFrom("library_items")
-    .select("user_id")
-    .limit(1)
-    .executeTakeFirst();
-  const id = orphan?.user_id ?? randomBytes(16).toString("hex");
+  // Data left without its account (its row deleted by hand to redo setup)
+  // belongs to whoever sets the instance up again. Integrations count too:
+  // otherwise a feed or import would live on where nobody can turn it off.
+  const orphan = await sql<{ user_id: string }>`
+    SELECT user_id FROM library_items
+    UNION ALL SELECT user_id FROM import_connections
+    UNION ALL SELECT user_id FROM calendar_subscription
+    UNION ALL SELECT user_id FROM logbook_feed
+    UNION ALL SELECT user_id FROM notification_settings
+    LIMIT 1`.execute(database);
+  const id = orphan.rows[0]?.user_id ?? randomBytes(16).toString("hex");
   const now = Date.now();
   const passwordHash = await hashPassword(password);
   const result = await sql`

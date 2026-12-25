@@ -235,11 +235,21 @@ describe("route coverage", () => {
       "GET /api/public/logbook/:token",
     ];
     // The shared catalog and images hold nothing of any user's.
-    const catalog = [...routes].filter((route) =>
-      /^GET (\/health$|\/api\/(images|games|movies|tv|books|people)\b)/.test(
-        route,
+    const catalog = [
+      "GET /health",
+      "GET /api/images/:size/:id",
+      ...["games", "movies", "tv", "books"].flatMap((medium) => [
+        `GET /api/${medium}`,
+        `GET /api/${medium}/search`,
+      ]),
+      "GET /api/games/by-slug/:slug",
+      ...["movies", "tv", "books", "people"].map(
+        (medium) => `GET /api/${medium}/by-id/:id`,
       ),
-    );
+      "GET /api/movies/by-id/:id/watch",
+      "GET /api/tv/by-id/:id/watch",
+      "GET /api/tv/schedule",
+    ];
     expect([...routes].sort()).toEqual(
       [...userScoped, ...ownCredential, ...catalog].sort(),
     );
@@ -474,6 +484,42 @@ describe("imports", () => {
     );
   });
 
+  it("moves a status by the user's own import history, not another's", async () => {
+    // Alice's source already reported "finished" for this title. Bob's never
+    // has, so for him it is news and moves his item along.
+    await db
+      .deleteFrom("import_items")
+      .where("user_id", "=", bob.user.id)
+      .execute();
+    const his = (await library(bob)).get("movie:500")!;
+    await push(bob, { ...his, status: "active", updatedAt: Date.now() }, his);
+    await imports.run(bob.user.id, "trakt");
+    expect((await library(bob)).get("movie:500")?.status).toBe("finished");
+  });
+
+  it("matches books against the user's own shelf only", async () => {
+    const { GoodreadsBookMatcher } = await import("./imports/bookLinks.js");
+    await sql`INSERT INTO book_metadata (goodreads_id, name, authors, fetched_at)
+      VALUES (61, 'Emma', '["Jane Austen"]', 1)`.execute(db);
+    await push(alice, item("book:61"));
+    const match = (account: Account) =>
+      new GoodreadsBookMatcher(
+        db,
+        account.user.id,
+        "bookorbit",
+        async () => [],
+      ).match(
+        { externalId: "61", title: "Emma", authors: ["Jane Austen"] },
+        async () => ({ goodreadsId: null, isbn: null }),
+      );
+    expect(await match(bob)).toMatchObject({ goodreadsId: null });
+    expect(await match(alice)).toMatchObject({ goodreadsId: 61 });
+    await db
+      .deleteFrom("import_book_links")
+      .where("external_id", "=", "61")
+      .execute();
+  });
+
   it("keeps book matches apart and disconnects only the caller", async () => {
     const { GoodreadsBookMatcher } = await import("./imports/bookLinks.js");
     const book = { externalId: "7", title: "Dune", authors: ["F. Herbert"] };
@@ -624,6 +670,14 @@ describe("workers", () => {
       endpoint: "",
       destinationsConfigured: false,
     });
+    // Omitted destinations keep the caller's saved ones; Bob has none, and
+    // must not pick up hers.
+    const omitted = await call(bob, "PUT", path, {
+      enabled: true,
+      endpoint: "http://bob.example",
+      daysBefore: 0,
+    });
+    expect(omitted.status).toBe(400);
     const send = vi.fn<typeof fetch>(async (url) =>
       String(url).includes("alice")
         ? new Response("no", { status: 503 })
@@ -733,9 +787,20 @@ describe("workers", () => {
 
   it("limits test notifications per user", async () => {
     const path = "/api/settings/notifications/test";
+    const send = vi.mocked(fetch);
+    send.mockClear();
     const statuses = [];
     for (const account of [alice, alice, bob])
       statuses.push((await call(account, "POST", path)).status);
     expect(statuses).toEqual([200, 429, 200]);
+    // Each goes to the caller's own server and destinations.
+    const sent = send.mock.calls.map(([url, init]) => [
+      url,
+      (JSON.parse(init!.body as string) as { urls: string[] }).urls,
+    ]);
+    expect(sent).toEqual([
+      ["http://alice.example/notify/", ["ntfy://alice.example/topic"]],
+      ["http://bob.example/notify/", ["ntfy://bob.example/topic"]],
+    ]);
   });
 });
