@@ -263,6 +263,7 @@ function BrowsingApp({
         onLogin={requestLogin}
         authenticated={authenticated}
         username={settings.username}
+        publicProfile={settings.publicProfile}
         open={navOpen}
         onClose={() => setNavOpen(false)}
       />
