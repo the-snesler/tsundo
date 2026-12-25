@@ -115,9 +115,13 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
 
 async function listUsers(database: Kysely<Database>, io: CliIo) {
   for (const account of await listAccounts(database)) {
+    const signIn =
+      [account.hasPassword && "password", account.issuers.length && "sso"]
+        .filter(Boolean)
+        .join("+") || "no login";
     const created = new Date(account.createdAt).toISOString().slice(0, 10);
     io.print(
-      `${account.username}\t${account.isAdmin ? "admin" : "user"}\t${account.items} items\tsince ${created}\t${account.id}`,
+      `${account.username}\t${account.isAdmin ? "admin" : "user"}\t${account.items} items\tsince ${created}\t${account.id}\t${signIn}`,
     );
   }
 }

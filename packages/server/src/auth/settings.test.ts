@@ -105,6 +105,7 @@ describe("owner account and settings", () => {
       authenticated: false,
       user: null,
       registrationOpen: false,
+      ssoLabel: null,
     });
     const created = (await (
       await post("/api/auth/setup", { username: "Sam", password: "password" })
@@ -119,6 +120,7 @@ describe("owner account and settings", () => {
       authenticated: true,
       user: created.user,
       registrationOpen: false,
+      ssoLabel: null,
     });
     const login = await post("/api/auth/login", {
       username: "sam",

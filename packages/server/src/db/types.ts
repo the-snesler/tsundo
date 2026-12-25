@@ -212,6 +212,8 @@ export interface UsersTable {
   username_key: string;
   /** NULL when the account has no password. */
   password_hash: string | null;
+  /** As single sign-on last reported it; not unique, and matches nothing. */
+  email: string | null;
   /** 0 | 1 — recorded and reported, but gates nothing yet */
   is_admin: number;
   library_theme: string;
@@ -242,6 +244,19 @@ export interface AuthSessionsTable {
 export interface DeletedUsersTable {
   id: string;
   deleted_at: number;
+}
+
+/**
+ * Who a user is at the single sign-on provider: at most one identity per
+ * issuer, and one user per identity.
+ */
+export interface UserIdentitiesTable {
+  /** The id token's `iss`, exactly as issued. */
+  issuer: string;
+  /** Its `sub`. */
+  subject: string;
+  user_id: string;
+  created_at: number;
 }
 
 /** Versioned migration bookkeeping — one row per applied migration. */
@@ -304,6 +319,7 @@ export interface Database {
   users: UsersTable;
   auth_sessions: AuthSessionsTable;
   deleted_users: DeletedUsersTable;
+  user_identities: UserIdentitiesTable;
   migrations: MigrationsTable;
   calendar_subscription: CalendarSubscriptionTable;
   logbook_feed: LogbookFeedTable;

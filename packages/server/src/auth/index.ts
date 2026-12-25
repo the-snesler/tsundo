@@ -1,37 +1,40 @@
 import {
   credentialsProblem,
-  PASSWORD_MAX_LENGTH,
   passwordProblem,
   USERNAME_PATTERN,
   USERNAME_RULE,
+  type AccountInfo,
   type AuthUser,
 } from "@tsundo/shared";
-import type { Context, Hono, MiddlewareHandler } from "hono";
+import type { Hono, MiddlewareHandler } from "hono";
 import type { Kysely } from "kysely";
 import { db as defaultDb } from "../db/index.js";
 import type { Database } from "../db/types.js";
 import { createRateLimit, isPublicCatalogRequest } from "../security.js";
 import {
-  checkPassword,
   createFirstUser,
   createUser,
+  getPasswordHash,
   hasUsers,
   isUniqueConstraintError,
+  USERNAME_TAKEN,
   usernameKey,
   verifyLogin,
 } from "./accounts.js";
-import { hashPassword } from "./passwords.js";
+import { linkedAccount } from "./identities.js";
+import type { OidcConfig } from "./oidc.js";
+import { hashPassword, verifyPassword } from "./passwords.js";
 import {
   createSession,
   metaFromContext,
+  readCredentials,
   readToken,
   replaceSessions,
   revokeSession,
   sessionUser,
   validateSession,
 } from "./sessions.js";
-
-const USERNAME_TAKEN = "That username is already taken.";
+import { registerSsoRoutes } from "./ssoRoutes.js";
 
 export interface AuthStatus {
   setupRequired: boolean;
@@ -40,6 +43,8 @@ export interface AuthStatus {
   user: AuthUser | null;
   /** Whether anyone may sign up. The first account is made by setup either way. */
   registrationOpen: boolean;
+  /** What to call single sign-on; null when the server has none. */
+  ssoLabel: string | null;
 }
 
 export interface AuthTokenResponse {
@@ -50,11 +55,6 @@ export interface AuthTokenResponse {
 interface ChangePasswordBody {
   currentPassword?: unknown;
   newPassword?: unknown;
-}
-
-interface CredentialsBody {
-  username?: unknown;
-  password?: unknown;
 }
 
 interface ChangeUsernameBody {
@@ -74,21 +74,32 @@ export function parseRegistration(value: string | undefined): boolean {
 export function registerAuthRoutes(
   app: Hono,
   database: Kysely<Database> = defaultDb,
-  options: { trustProxy?: boolean; registrationOpen?: boolean } = {},
+  options: {
+    trustProxy?: boolean;
+    registrationOpen?: boolean;
+    oidc?: OidcConfig | null;
+  } = {},
 ): void {
-  const registrationOpen = options.registrationOpen ?? false;
-  for (const path of ["login", "setup", "signup", "password", "username"]) {
-    const checkLimit = createRateLimit({
-      limit: 5,
-      trustProxy: options.trustProxy,
-    });
-    app.use(`/api/auth/${path}`, async (c, next) => {
-      if (c.req.method !== "POST") return next();
-      const limited = checkLimit(c);
-      if (limited) return limited;
-      return next();
-    });
+  const { trustProxy, registrationOpen = false, oidc = null } = options;
+  for (const paths of [
+    // One quota: both try a username and password.
+    ["login", "oidc/login"],
+    ["setup"],
+    ["signup"],
+    ["password"],
+    ["username"],
+  ]) {
+    const checkLimit = createRateLimit({ limit: 5, trustProxy });
+    for (const path of paths)
+      app.use(`/api/auth/${path}`, async (c, next) => {
+        if (c.req.method !== "POST") return next();
+        const limited = checkLimit(c);
+        if (limited) return limited;
+        return next();
+      });
   }
+  if (oidc) registerSsoRoutes(app, database, { config: oidc, trustProxy });
+
   app.get("/api/auth/status", async (c) => {
     const token = readToken(c);
     const setupRequired = !(await hasUsers(database));
@@ -98,6 +109,20 @@ export function registerAuthRoutes(
       authenticated: !!user,
       user,
       registrationOpen,
+      ssoLabel: oidc?.label ?? null,
+    });
+  });
+
+  app.get("/api/auth/account", async (c) => {
+    const token = readToken(c);
+    const user = token ? await sessionUser(database, token) : null;
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    return c.json<AccountInfo>({
+      hasPassword: (await getPasswordHash(database, user.id)) !== null,
+      sso: oidc && {
+        label: oidc.label,
+        ...(await linkedAccount(database, user.id, oidc.issuer)),
+      },
     });
   });
 
@@ -142,7 +167,7 @@ export function registerAuthRoutes(
     const user = await createUser(
       database,
       credentials.username,
-      credentials.password,
+      await hashPassword(credentials.password),
     );
     if (!user) return c.json({ error: USERNAME_TAKEN }, 409);
     const token = await createSession(database, user.id, metaFromContext(c));
@@ -181,25 +206,22 @@ export function registerAuthRoutes(
       typeof body?.currentPassword === "string" ? body.currentPassword : "";
     const newPassword =
       typeof body?.newPassword === "string" ? body.newPassword : "";
-    if (!currentPassword || !newPassword) {
-      return c.json(
-        { error: "currentPassword and newPassword are required" },
-        400,
-      );
-    }
     const problem = passwordProblem(newPassword);
     if (problem) return c.json({ error: problem }, 400);
 
-    if (!(await checkPassword(database, user.id, currentPassword)))
+    const currentHash = await getPasswordHash(database, user.id);
+    const nextHash = await hashPassword(newPassword);
+    const updated =
+      (await allowsChange(currentHash, currentPassword)) &&
+      (await database
+        .updateTable("users")
+        .set({ password_hash: nextHash, updated_at: Date.now() })
+        .where("id", "=", user.id)
+        // Somebody may have set a first password meanwhile.
+        .where("password_hash", currentHash === null ? "is" : "=", currentHash)
+        .executeTakeFirst());
+    if (!updated || updated.numUpdatedRows === 0n)
       return c.json({ error: "invalid password" }, 403);
-    await database
-      .updateTable("users")
-      .set({
-        password_hash: await hashPassword(newPassword),
-        updated_at: Date.now(),
-      })
-      .where("id", "=", user.id)
-      .execute();
     const nextToken = await replaceSessions(
       database,
       user.id,
@@ -218,16 +240,11 @@ export function registerAuthRoutes(
       typeof body?.currentPassword === "string" ? body.currentPassword : "";
     const newUsername =
       typeof body?.newUsername === "string" ? body.newUsername.trim() : "";
-    if (!currentPassword || !newUsername) {
-      return c.json(
-        { error: "currentPassword and newUsername are required" },
-        400,
-      );
-    }
     if (!USERNAME_PATTERN.test(newUsername))
       return c.json({ error: USERNAME_RULE }, 400);
 
-    if (!(await checkPassword(database, user.id, currentPassword)))
+    const currentHash = await getPasswordHash(database, user.id);
+    if (!(await allowsChange(currentHash, currentPassword)))
       return c.json({ error: "invalid password" }, 403);
     try {
       await database
@@ -326,24 +343,11 @@ export function createAuthMiddleware(
   };
 }
 
-async function readCredentials(c: Context): Promise<{
-  username: string;
-  password: string;
-} | null> {
-  const body = await c.req.json<CredentialsBody>().catch(() => null);
-  const username =
-    typeof body?.username === "string"
-      ? normalizeUsername(body.username)
-      : null;
-  const password =
-    typeof body?.password === "string" &&
-    body.password.length <= PASSWORD_MAX_LENGTH
-      ? body.password
-      : "";
-  return username && password ? { username, password } : null;
-}
-
-function normalizeUsername(username: string): string | null {
-  const trimmed = username.trim();
-  return trimmed.length > 0 && trimmed.length <= 64 ? trimmed : null;
+/** Whether the credentials may be changed. Without a password, as for someone
+ *  who only uses single sign-on, there is none to ask for. */
+async function allowsChange(
+  currentHash: string | null,
+  currentPassword: string,
+): Promise<boolean> {
+  return currentHash === null || verifyPassword(currentPassword, currentHash);
 }
