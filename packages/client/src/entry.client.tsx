@@ -6,6 +6,13 @@ import "./legacyStorage";
 import { startTransition } from "react";
 import { hydrateRoot } from "react-dom/client";
 import { HydratedRouter } from "react-router/dom";
+import { captureSsoReturn } from "./ssoReturn";
+
+try {
+  captureSsoReturn();
+} catch {
+  // Without storage nobody can be signed in anyway.
+}
 
 startTransition(() => {
   hydrateRoot(document, <HydratedRouter />);

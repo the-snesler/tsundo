@@ -5,6 +5,7 @@ export type AuthSessionState = {
   /** What the server last said about itself, when it answered. */
   setupRequired?: boolean;
   registrationOpen?: boolean;
+  ssoLabel?: string | null;
 } & (
   | { mode: "checking" | "setup" | "guest" | "unreachable" }
   | { mode: "app"; session: Session }
@@ -53,7 +54,7 @@ export function createAuthSessionMonitor({
     try {
       const status = await readStatus(session);
       if (!current()) return;
-      const { setupRequired, registrationOpen } = status;
+      const { setupRequired, registrationOpen, ssoLabel } = status;
       if (status.authenticated && status.user && session) {
         onState({
           mode: "app",
@@ -64,6 +65,7 @@ export function createAuthSessionMonitor({
               : identifySession(session.token, status.user.id),
           setupRequired,
           registrationOpen,
+          ssoLabel,
         });
       } else {
         if (session) endSession(session.token);
@@ -72,6 +74,7 @@ export function createAuthSessionMonitor({
           mode: setupRequired ? "setup" : "guest",
           setupRequired,
           registrationOpen,
+          ssoLabel,
         });
       }
     } catch {

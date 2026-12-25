@@ -1,4 +1,10 @@
-import type { AuthUser } from "@tsundo/shared";
+import {
+  ssoErrorText,
+  type AccountInfo,
+  type AuthUser,
+  type SsoChoice,
+  type SsoStart,
+} from "@tsundo/shared";
 import {
   abandonSignIns,
   beginSignIn,
@@ -8,6 +14,7 @@ import {
   startSession,
   type Session,
 } from "./session";
+import { leaveForSso, type SsoIntent, type SsoReturn } from "./ssoReturn";
 
 const USERNAME_KEY = "tsundo.username";
 
@@ -16,6 +23,8 @@ export interface AuthStatus {
   authenticated: boolean;
   user: AuthUser | null;
   registrationOpen: boolean;
+  /** What to call single sign-on; null when the server has none. */
+  ssoLabel: string | null;
 }
 
 interface TokenResponse {
@@ -108,11 +117,89 @@ export async function changeUsername(
   );
 }
 
+/** Leaves for the sign-in provider, to log in or to link the signed-in account. */
+export async function startSso(intent: SsoIntent): Promise<void> {
+  const stillWanted = beginSignIn();
+  const request = jsonBody({ intent });
+  const start = await readAnswer<SsoStart>(
+    await (intent === "link"
+      ? authFetch("/api/auth/oidc/start", request)
+      : fetch("/api/auth/oidc/start", request)),
+  );
+  if (!stillWanted()) return;
+  // The way back leads there, where this tab's half of the secret is unknown.
+  if (start.returnOrigin !== location.origin)
+    throw new AuthRequestError(
+      400,
+      `Single sign-on only works at ${start.returnOrigin}. Open Tsundo there and try again.`,
+    );
+  leaveForSso(intent, start);
+}
+
+function exchangeRequest({ code, verifier, error }: SsoReturn): RequestInit {
+  if (!code) throw new AuthRequestError(400, ssoErrorText(error));
+  return jsonBody({ code, verifier });
+}
+
+/** Completes a login that is back from the provider. Someone without a linked
+ *  account gets a choice to make instead of a session. */
+export async function finishSsoLogin(
+  returned: SsoReturn,
+): Promise<SsoChoice | null> {
+  const stillWanted = beginSignIn();
+  const answer = await readAnswer<TokenResponse | { choose: SsoChoice }>(
+    await fetch("/api/auth/oidc/exchange", exchangeRequest(returned)),
+  );
+  if ("choose" in answer) return answer.choose;
+  await acceptSession(answer, stillWanted);
+  return null;
+}
+
+/** Links the login that is back from the provider to the signed-in account. */
+export async function finishSsoLink(returned: SsoReturn): Promise<void> {
+  await readAnswer(
+    await authFetch("/api/auth/oidc/exchange", exchangeRequest(returned)),
+  );
+}
+
+export async function createSsoAccount(
+  ticket: string,
+  username: string,
+): Promise<void> {
+  await signIn(() =>
+    fetch("/api/auth/oidc/create", jsonBody({ ticket, username })),
+  );
+}
+
+export async function linkSsoByPassword(
+  ticket: string,
+  username: string,
+  password: string,
+): Promise<void> {
+  await signIn(() =>
+    fetch("/api/auth/oidc/login", jsonBody({ ticket, username, password })),
+  );
+}
+
+export async function unlinkSso(): Promise<void> {
+  await readAnswer(
+    await authFetch("/api/auth/oidc/link", { method: "DELETE" }),
+  );
+}
+
+export async function getAccount(): Promise<AccountInfo> {
+  return readAnswer<AccountInfo>(await authFetch("/api/auth/account"));
+}
+
 /** Starts the session a credential request answers with, unless it is no longer
  *  wanted by then, or throws. */
 async function signIn(request: () => Promise<Response>): Promise<void> {
   const stillWanted = beginSignIn();
-  const res = await request();
+  await acceptSession(await readAnswer(await request()), stillWanted);
+}
+
+/** The body of an accepted credential request; throws for a refused one. */
+async function readAnswer<T = TokenResponse>(res: Response): Promise<T> {
   if (!res.ok) {
     if (res.status === 429) {
       const retry = res.headers.get("Retry-After");
@@ -129,7 +216,13 @@ async function signIn(request: () => Promise<Response>): Promise<void> {
       body?.error ?? `The server answered ${res.status}.`,
     );
   }
-  const { token, user } = (await res.json()) as TokenResponse;
+  return (await res.json()) as T;
+}
+
+async function acceptSession(
+  { token, user }: TokenResponse,
+  stillWanted: () => boolean,
+): Promise<void> {
   if (!stillWanted()) {
     // Nobody will use this session, so don't leave it open.
     await authFetch(

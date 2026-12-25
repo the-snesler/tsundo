@@ -75,6 +75,7 @@ const signedInAs = (id: string): AuthStatus => ({
   authenticated: true,
   setupRequired: false,
   registrationOpen: false,
+  ssoLabel: null,
   user: { id, username: id, isAdmin: false },
 });
 const valid = signedInAs("owner");
@@ -82,6 +83,7 @@ const invalid: AuthStatus = {
   authenticated: false,
   setupRequired: false,
   registrationOpen: false,
+  ssoLabel: null,
   user: null,
 };
 
@@ -130,6 +132,7 @@ describe("session checks across sign-in, logout and retries", () => {
       authenticated: false,
       setupRequired: true,
       registrationOpen: false,
+      ssoLabel: null,
       user: null,
     });
     await checking;
