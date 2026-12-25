@@ -7,12 +7,14 @@ import type {
   TvMetadata,
 } from "@tsundo/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { authFetch, getAuthToken } from "../auth";
+import { authFetch } from "../auth";
+import { currentSession } from "../session";
 import { upsertOwnedCards } from "./cardCache";
 import type { TsundoDatabase } from "./database";
 import { refreshCardCaches } from "./refreshCards";
 
-vi.mock("../auth", () => ({ authFetch: vi.fn(), getAuthToken: vi.fn() }));
+vi.mock("../auth", () => ({ authFetch: vi.fn() }));
+vi.mock("../session", () => ({ currentSession: vi.fn() }));
 vi.mock("./cardCache", () => ({ upsertOwnedCards: vi.fn() }));
 
 const db = {} as TsundoDatabase;
@@ -85,7 +87,10 @@ function card(
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(upsertOwnedCards).mockResolvedValue(undefined);
-  vi.mocked(getAuthToken).mockReturnValue("owner-token");
+  vi.mocked(currentSession).mockReturnValue({
+    token: "owner-token",
+    userId: "owner",
+  });
 });
 
 describe("warming cards after large source imports", () => {
@@ -204,7 +209,7 @@ describe("guest refreshes", () => {
   }
 
   it("fetches only missing or week-old cards, missing first, within the anonymous quota", async () => {
-    vi.mocked(getAuthToken).mockReturnValue(null);
+    vi.mocked(currentSession).mockReturnValue(null);
     const now = Date.now();
     const cached: Record<string, number> = {};
     const items: OwnedId[] = [];
