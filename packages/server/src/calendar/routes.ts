@@ -1,12 +1,12 @@
 import type { Hono } from "hono";
 import type { Kysely } from "kysely";
 import { createHash, randomBytes } from "node:crypto";
+import { currentUserId } from "../auth/context.js";
 import { db as defaultDb } from "../db/index.js";
 import type { Database } from "../db/types.js";
 import { readCalendarEntries } from "./events.js";
 import { renderCalendar } from "./ical.js";
 
-const OWNER = "owner";
 const hash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 
@@ -22,14 +22,15 @@ export function registerCalendarFeedRoutes(
     if (!/^[a-f0-9]{64}$/.test(token)) return c.notFound();
     const subscription = await database
       .selectFrom("calendar_subscription")
-      .select("id")
-      .where("id", "=", OWNER)
+      .select("user_id")
       .where("token_hash", "=", hash(token))
       .executeTakeFirst();
     if (!subscription) return c.notFound();
     c.header("Content-Type", "text/calendar; charset=utf-8");
     c.header("Content-Disposition", 'inline; filename="tsundo.ics"');
-    return c.body(renderCalendar(await readCalendarEntries(database)));
+    return c.body(
+      renderCalendar(await readCalendarEntries(database, subscription.user_id)),
+    );
   });
 }
 
@@ -42,7 +43,7 @@ export function registerCalendarSettingsRoutes(
     const row = await database
       .selectFrom("calendar_subscription")
       .select("created_at")
-      .where("id", "=", OWNER)
+      .where("user_id", "=", currentUserId(c))
       .executeTakeFirst();
     return c.json({ enabled: !!row, createdAt: row?.created_at ?? null });
   });
@@ -51,10 +52,14 @@ export function registerCalendarSettingsRoutes(
     const createdAt = Date.now();
     await database
       .insertInto("calendar_subscription")
-      .values({ id: OWNER, token_hash: hash(token), created_at: createdAt })
+      .values({
+        user_id: currentUserId(c),
+        token_hash: hash(token),
+        created_at: createdAt,
+      })
       .onConflict((oc) =>
         oc
-          .column("id")
+          .column("user_id")
           .doUpdateSet({ token_hash: hash(token), created_at: createdAt }),
       )
       .execute();
@@ -68,7 +73,7 @@ export function registerCalendarSettingsRoutes(
   app.delete("/api/settings/calendar", async (c) => {
     await database
       .deleteFrom("calendar_subscription")
-      .where("id", "=", OWNER)
+      .where("user_id", "=", currentUserId(c))
       .execute();
     return c.json({ enabled: false, createdAt: null });
   });

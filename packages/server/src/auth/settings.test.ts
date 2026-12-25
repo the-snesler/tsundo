@@ -77,7 +77,7 @@ describe("owner account and settings", () => {
     expect(login.status).toBe(200);
     expect(
       await database
-        .selectFrom("auth_owner")
+        .selectFrom("users")
         .select([
           "username",
           "library_theme",
@@ -92,6 +92,72 @@ describe("owner account and settings", () => {
       separate_wishlist: 0,
     });
   });
+
+  it("reports the user, who is the instance's admin", async () => {
+    const status = async (token?: string) =>
+      (
+        await app.request("/api/auth/status", {
+          headers: token ? { authorization: `Bearer ${token}` } : {},
+        })
+      ).json();
+    expect(await status()).toEqual({
+      setupRequired: true,
+      authenticated: false,
+      user: null,
+    });
+    const created = (await (
+      await post("/api/auth/setup", { username: "Sam", password: "pw" })
+    ).json()) as { token: string; user: { id: string } };
+    expect(created.user).toEqual({
+      id: expect.stringMatching(/^[a-f0-9]{32}$/) as string,
+      username: "Sam",
+      isAdmin: true,
+    });
+    expect(await status(created.token)).toEqual({
+      setupRequired: false,
+      authenticated: true,
+      user: created.user,
+    });
+    const login = await post("/api/auth/login", {
+      username: "sam",
+      password: "pw",
+    });
+    expect(await login.json()).toMatchObject({ user: created.user });
+  });
+
+  it("creates one account when setups race, and none after", async () => {
+    const responses = await Promise.all(
+      ["a", "b", "c"].map((username) =>
+        post("/api/auth/setup", { username, password: "pw" }),
+      ),
+    );
+    expect(responses.map((r) => r.status).sort()).toEqual([201, 409, 409]);
+    expect(
+      (await post("/api/auth/setup", { username: "d", password: "pw" })).status,
+    ).toBe(409);
+    expect(
+      await database.selectFrom("users").select("id").execute(),
+    ).toHaveLength(1);
+    expect(
+      await database.selectFrom("auth_sessions").select("id").execute(),
+    ).toHaveLength(1);
+  });
+
+  it.each(["calendar_subscription", "logbook_feed"] as const)(
+    "gives a redone setup the %s its old account left behind",
+    async (table) => {
+      // With no library rows, only the integration still names the account.
+      await database
+        .insertInto(table)
+        .values({ user_id: "old-id", token_hash: "hash", created_at: 1 })
+        .execute();
+      const created = await post("/api/auth/setup", {
+        username: "Sam",
+        password: "pw",
+      });
+      expect(await created.json()).toMatchObject({ user: { id: "old-id" } });
+    },
+  );
 
   it("persists validated preferences", async () => {
     const token = await setup();
@@ -224,7 +290,7 @@ describe("owner settings migration", () => {
 
     expect(
       await database
-        .selectFrom("auth_owner")
+        .selectFrom("users")
         .select([
           "username",
           "library_theme",

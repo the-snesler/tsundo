@@ -1,3 +1,5 @@
+import type { AuthUser } from "@tsundo/shared";
+
 const TOKEN_KEY = "tsundo.authToken";
 const USERNAME_KEY = "tsundo.username";
 const AUTH_LOST_EVENT = "tsundo-auth-lost";
@@ -6,10 +8,12 @@ const TOKEN_UPDATED_EVENT = "tsundo-auth-token-updated";
 export interface AuthStatus {
   setupRequired: boolean;
   authenticated: boolean;
+  user: AuthUser | null;
 }
 
 interface TokenResponse {
   token: string;
+  user: AuthUser;
 }
 
 export class AuthRequestError extends Error {

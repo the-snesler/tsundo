@@ -150,7 +150,7 @@ describe("runTvProgressPass", () => {
     initSequence("library_items", 0);
     await db
       .insertInto("library_items")
-      .values(libraryItemDocToRow(item, 1))
+      .values(libraryItemDocToRow("u1", item, 1))
       .execute();
     // A fresh cached card, so the pass never calls TMDB.
     await db
@@ -205,6 +205,7 @@ describe("runTvProgressPass", () => {
     const { db, current } = await setup(card(last(2, "finale")));
     expect(await runTvProgressPass(db, { now: NOW })).toEqual([
       {
+        userId: "u1",
         id: "tv:7",
         name: "Show",
         from: "active",
@@ -256,8 +257,16 @@ describe("runTvProgressPass", () => {
     expect(await runTvProgressPass(db, { now: NOW })).toEqual([]);
     await db.updateTable("library_items").set({ status: "active" }).execute();
     expect(
-      await runTvProgressPass(db, { now: NOW, itemIds: ["tv:8"] }),
+      await runTvProgressPass(db, {
+        now: NOW,
+        only: { userId: "u1", itemIds: ["tv:8"] },
+      }),
     ).toEqual([]);
-    expect(await runTvProgressPass(db, { now: NOW, itemIds: [] })).toEqual([]);
+    expect(
+      await runTvProgressPass(db, {
+        now: NOW,
+        only: { userId: "u1", itemIds: [] },
+      }),
+    ).toEqual([]);
   });
 });

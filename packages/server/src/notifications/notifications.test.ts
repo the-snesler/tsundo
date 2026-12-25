@@ -37,6 +37,10 @@ beforeEach(async () => {
     .fn<typeof fetch>()
     .mockImplementation(async () => new Response("OK"));
   app = new Hono();
+  app.use("/api/*", async (c, next) => {
+    c.set("user", { id: "u1", username: "one", isAdmin: true });
+    await next();
+  });
   routes.registerNotificationRoutes(app, database, fetcher);
 });
 afterEach(async () => {
@@ -62,6 +66,7 @@ async function seed(count = 1) {
       .insertInto("library_items")
       .values(
         libraryItemDocToRow(
+          "u1",
           {
             id: `game:${id}`,
             mediaType: "game",
@@ -216,7 +221,9 @@ describe("release reminder worker", () => {
       fetcher,
     );
     expect(fetcher).toHaveBeenCalledTimes(5);
-    expect((await routes.readNotificationSettings(database)).failed).toBe(2);
+    expect((await routes.readNotificationSettings(database, "u1")).failed).toBe(
+      2,
+    );
   });
 
   it("stops retrying after five failures", async () => {
@@ -233,6 +240,8 @@ describe("release reminder worker", () => {
       );
     }
     expect(fetcher).toHaveBeenCalledTimes(5);
-    expect((await routes.readNotificationSettings(database)).failed).toBe(1);
+    expect((await routes.readNotificationSettings(database, "u1")).failed).toBe(
+      1,
+    );
   });
 });

@@ -40,8 +40,16 @@ function session(initialToken: string | null = "old-token") {
   };
 }
 
-const valid: AuthStatus = { authenticated: true, setupRequired: false };
-const invalid: AuthStatus = { authenticated: false, setupRequired: false };
+const valid: AuthStatus = {
+  authenticated: true,
+  setupRequired: false,
+  user: { id: "owner", username: "owner", isAdmin: true },
+};
+const invalid: AuthStatus = {
+  authenticated: false,
+  setupRequired: false,
+  user: null,
+};
 
 describe("session checks across sign-in, logout and retries", () => {
   it("ignores a rejected old token after a same-tab password change or new login", async () => {
@@ -84,7 +92,11 @@ describe("session checks across sign-in, logout and retries", () => {
     const owner = session(null);
     const checking = owner.monitor.check();
     owner.monitor.invalidate();
-    owner.requests[0].resolve({ authenticated: false, setupRequired: true });
+    owner.requests[0].resolve({
+      authenticated: false,
+      setupRequired: true,
+      user: null,
+    });
     await checking;
     expect(owner.state.mode).toBe("guest");
     expect(owner.clearToken).not.toHaveBeenCalled();
