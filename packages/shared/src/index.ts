@@ -126,7 +126,11 @@ export type {
   NotificationSettingsUpdate,
 } from "./integrations.js";
 export * from "./imports.js";
-export { episodeRangeLabel, groupEpisodes } from "./logbook.js";
+export {
+  episodeRangeLabel,
+  groupEpisodes,
+  PROFILE_ENTRY_LIMIT,
+} from "./logbook.js";
 export type {
   CreatedLogbookFeed,
   EpisodeRef,
@@ -135,4 +139,5 @@ export type {
   LogEntry,
   PublicLogbookEntry,
   PublicLogbookResponse,
+  PublicProfileResponse,
 } from "./logbook.js";

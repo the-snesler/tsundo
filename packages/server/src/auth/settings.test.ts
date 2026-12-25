@@ -191,6 +191,7 @@ describe("owner account and settings", () => {
       libraryTheme: "walnut",
       showProgressBars: true,
       separateWishlist: true,
+      publicProfile: false,
     });
     expect(invalid.status).toBe(400);
   });

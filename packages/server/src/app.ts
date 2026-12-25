@@ -30,6 +30,7 @@ import {
   registerLogbookFeedRoutes,
   registerLogbookFeedSettingsRoutes,
 } from "./logbook/routes.js";
+import { registerProfileRoutes } from "./logbook/profile.js";
 import { registerNotificationRoutes } from "./notifications/routes.js";
 import { registerImportRoutes } from "./imports/routes.js";
 import { ImportService } from "./imports/service.js";
@@ -61,6 +62,7 @@ export function createApp(importService = new ImportService(db)): Hono {
   registerImageRoutes(app);
   registerCalendarFeedRoutes(app);
   registerLogbookFeedRoutes(app);
+  registerProfileRoutes(app, undefined, { trustProxy });
   app.use(
     "/api/*",
     createAuthMiddleware(undefined, { publicCatalog: true, trustProxy }),
