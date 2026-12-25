@@ -57,15 +57,17 @@ let closing: Promise<unknown> = Promise.resolve();
  * database, so a tab that has signed out must not keep that role from others.
  */
 export function getDatabase(scope: UserScope): Promise<TsundoDatabase> {
-  const existing = open.get(scope);
-  if (existing) return existing;
-
-  const others = [...open].filter(([other]) => other !== GUEST_SCOPE);
+  const others = [...open].filter(
+    ([other]) => other !== scope && other !== GUEST_SCOPE,
+  );
   for (const [other, database] of others) {
     open.delete(other);
     const closed = database.then((db) => db.close()).catch(() => {});
     closing = Promise.all([closing, closed]);
   }
+  const existing = open.get(scope);
+  if (existing) return existing;
+
   // Waits for earlier closes too: this very database may still be closing.
   const promise = closing.then(() => createDatabase(databaseName(scope)));
   open.set(scope, promise);
