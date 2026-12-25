@@ -8,7 +8,7 @@ import { useOutletContext } from "react-router";
 import IconDownload from "~icons/tabler/download";
 import IconUpload from "~icons/tabler/upload";
 import type { AppOutletContext } from "../../App";
-import { changePassword, changeUsername } from "../../auth";
+import { AuthRequestError, changePassword, changeUsername } from "../../auth";
 import { refreshCardCaches } from "../../db/refreshCards";
 import { updatePreferences } from "../../settings";
 import {
@@ -261,6 +261,14 @@ export default function Settings() {
   );
 }
 
+function credentialError(error: unknown): string {
+  if (!(error instanceof AuthRequestError))
+    return "Could not reach the server. Try again.";
+  return error.status === 403
+    ? "Your current password is not right."
+    : error.message;
+}
+
 function UsernameForm({
   settings,
   setSettings,
@@ -286,8 +294,8 @@ function UsernameForm({
       setPassword("");
       setSettings({ ...settings, username: trimmed });
       setMessage("Username changed. Other sessions were signed out.");
-    } catch {
-      setError("Could not change username. Check your current password.");
+    } catch (error) {
+      setError(credentialError(error));
     } finally {
       setBusy(false);
     }
@@ -350,8 +358,8 @@ function PasswordForm() {
       setNext("");
       setConfirm("");
       setMessage("Password changed. Other sessions were signed out.");
-    } catch {
-      setError("Could not change password. Check your current password.");
+    } catch (error) {
+      setError(credentialError(error));
     } finally {
       setBusy(false);
     }

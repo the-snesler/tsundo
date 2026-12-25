@@ -2,14 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AuthRequestError,
   authFetch,
-  getAuthToken,
+  changePassword,
   loginAccount,
   logout,
-  onAuthLost,
-  onAuthTokenStorageChange,
-  onAuthTokenUpdated,
-  setAuthToken,
+  signUpAccount,
 } from "./auth";
+import {
+  adoptStoredSession,
+  currentSession,
+  identifySession,
+  onSessionLost,
+  onSessionStarted,
+  onStoredSessionChange,
+  SESSION_KEY,
+  startSession,
+} from "./session";
 
 beforeEach(() => {
   const values = new Map<string, string>();
@@ -19,10 +26,24 @@ beforeEach(() => {
     removeItem: (key: string) => values.delete(key),
   });
   vi.stubGlobal("window", new EventTarget());
+  adoptStoredSession();
 });
 afterEach(() => {
   vi.unstubAllGlobals();
 });
+
+const setAuthToken = (token: string, userId = "owner") =>
+  startSession({ token, userId });
+const getAuthToken = () => currentSession()?.token ?? null;
+/** Another tab writes storage; this one has not heard of it yet. */
+const storeElsewhere = (session: object | null) =>
+  session
+    ? localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+    : localStorage.removeItem(SESSION_KEY);
+const sentToken = (fetch: ReturnType<typeof vi.fn>, call = 0) =>
+  new Headers((fetch.mock.calls[call][1] as RequestInit).headers).get(
+    "authorization",
+  );
 
 describe("catalog authentication", () => {
   it("attaches the owner bearer token", async () => {
@@ -42,7 +63,7 @@ describe("catalog authentication", () => {
       vi.fn().mockResolvedValue(new Response(null, { status: 401 })),
     );
     const lost = vi.fn();
-    onAuthLost(lost);
+    onSessionLost(lost);
     await authFetch("/api/settings");
     expect(lost).not.toHaveBeenCalled();
   });
@@ -53,7 +74,7 @@ describe("catalog authentication", () => {
       vi.fn().mockResolvedValue(new Response(null, { status: 401 })),
     );
     const lost = vi.fn();
-    onAuthLost(lost);
+    onSessionLost(lost);
     setAuthToken("expired");
     await authFetch("/api/settings");
     expect(getAuthToken()).toBeNull();
@@ -106,7 +127,7 @@ describe("catalog authentication", () => {
 
   it("announces same-tab token replacement after the new token is readable", () => {
     const observed: (string | null)[] = [];
-    const removeListener = onAuthTokenUpdated(() =>
+    const removeListener = onSessionStarted(() =>
       observed.push(getAuthToken()),
     );
     setAuthToken("old-token");
@@ -118,7 +139,7 @@ describe("catalog authentication", () => {
 
   it("observes cross-tab token changes and storage clearing, excluding unrelated storage", () => {
     const changed = vi.fn();
-    const removeListener = onAuthTokenStorageChange(changed);
+    const removeListener = onStoredSessionChange(changed);
     function storage(key: string | null, storageArea: unknown = localStorage) {
       const event = new Event("storage");
       Object.defineProperties(event, {
@@ -128,13 +149,101 @@ describe("catalog authentication", () => {
       window.dispatchEvent(event);
     }
     storage("tsundo.username");
-    storage("tsundo.authToken", {});
+    storage("tsundo.session", {});
     expect(changed).not.toHaveBeenCalled();
-    storage("tsundo.authToken");
+    storage("tsundo.session");
     storage(null);
     expect(changed).toHaveBeenCalledTimes(2);
     removeListener();
-    storage("tsundo.authToken");
+    storage("tsundo.session");
     expect(changed).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a session belongs to its tab", () => {
+  const alice = { token: "alice-token", userId: "alice" };
+  const bob = { token: "bob-token", userId: "bob" };
+
+  it("keeps acting as its own user until it adopts another tab's sign-in", async () => {
+    const fetch = vi.fn().mockImplementation(async () => new Response("ok"));
+    vi.stubGlobal("fetch", fetch);
+    startSession(alice);
+    storeElsewhere(bob);
+    await authFetch("/api/settings", { method: "PATCH" });
+    expect(sentToken(fetch)).toBe("Bearer alice-token");
+    expect(adoptStoredSession()).toEqual(bob);
+    await authFetch("/api/settings");
+    expect(sentToken(fetch, 1)).toBe("Bearer bob-token");
+  });
+
+  it("does not sign out another tab's user when its own session ends", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation(async () => new Response(null, { status: 401 })),
+    );
+    const lost = vi.fn();
+    onSessionLost(lost);
+    startSession(alice);
+    storeElsewhere(bob);
+    await authFetch("/api/settings");
+    expect(lost).toHaveBeenCalledOnce();
+    expect(currentSession()).toBeNull();
+    expect(adoptStoredSession()).toEqual(bob);
+  });
+
+  it("sends an explicit session whoever is signed in, without ending theirs", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", fetch);
+    startSession(bob);
+    await authFetch("/api/x", {}, alice);
+    expect(sentToken(fetch)).toBe("Bearer alice-token");
+    expect(currentSession()).toEqual(bob);
+  });
+
+  it("records an id only for the token it was asked about", () => {
+    startSession(alice);
+    storeElsewhere(bob);
+    identifySession("alice-token", "alice-2");
+    expect(currentSession()?.userId).toBe("alice-2");
+    expect(adoptStoredSession()).toEqual(bob);
+  });
+
+  it("ignores a malformed stored session", () => {
+    for (const value of ["{", "null", "[]", '"x"', '{"userId":"bob"}']) {
+      localStorage.setItem(SESSION_KEY, value);
+      expect(adoptStoredSession()).toBeNull();
+    }
+  });
+});
+
+describe("credential requests", () => {
+  const user = { id: "u1", username: "Eve", isAdmin: false };
+
+  it("starts the session of whoever the server says signed in", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation(async () => Response.json({ token: "t", user })),
+    );
+    await signUpAccount("eve", "long-enough");
+    expect(currentSession()).toEqual({ token: "t", userId: "u1" });
+    await changePassword("long-enough", "longer-still");
+    expect(currentSession()).toEqual({ token: "t", userId: "u1" });
+  });
+
+  it("passes on the server's reason for a refusal", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(Response.json({ error: "Taken." }, { status: 409 })),
+    );
+    await expect(signUpAccount("eve", "long-enough")).rejects.toThrow("Taken.");
+    expect(currentSession()).toBeNull();
   });
 });
