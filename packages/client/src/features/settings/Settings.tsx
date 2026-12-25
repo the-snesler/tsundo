@@ -1,7 +1,7 @@
 import {
   LIBRARY_THEMES,
   type LibraryTheme,
-  type OwnerSettings,
+  type UserSettings,
 } from "@tsundo/shared";
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useOutletContext } from "react-router";
@@ -265,8 +265,8 @@ function UsernameForm({
   settings,
   setSettings,
 }: {
-  settings: OwnerSettings;
-  setSettings: (settings: OwnerSettings) => void;
+  settings: UserSettings;
+  setSettings: (settings: UserSettings) => void;
 }) {
   const [username, setUsername] = useState(settings.username);
   const [password, setPassword] = useState("");

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { OwnerSettings } from "@tsundo/shared";
+import type { UserSettings } from "@tsundo/shared";
 import { Link, Navigate, Outlet, useLocation } from "react-router";
 import {
   clearAuthToken,
@@ -22,13 +22,13 @@ export type AuthMode =
   "checking" | "setup" | "login" | "app" | "guest" | "unreachable";
 export type AppOutletContext = {
   db: TsundoDatabase;
-  settings: OwnerSettings;
-  setSettings: (settings: OwnerSettings) => void;
+  settings: UserSettings;
+  setSettings: (settings: UserSettings) => void;
   authenticated: boolean;
   requestLogin: () => void;
 };
 
-const GUEST_SETTINGS: OwnerSettings = {
+const GUEST_SETTINGS: UserSettings = {
   username: "Visitor",
   libraryTheme: "classic",
   showProgressBars: false,
@@ -36,13 +36,13 @@ const GUEST_SETTINGS: OwnerSettings = {
 };
 const SETTINGS_CACHE_KEY = "tsundo.cachedSettings";
 
-function cachedSettings(): OwnerSettings | null {
+function cachedSettings(): UserSettings | null {
   try {
     const cached = localStorage.getItem(SETTINGS_CACHE_KEY);
     // Spread over the defaults so a cache written before a preference
     // existed still yields a complete settings object.
     return cached
-      ? { ...GUEST_SETTINGS, ...(JSON.parse(cached) as Partial<OwnerSettings>) }
+      ? { ...GUEST_SETTINGS, ...(JSON.parse(cached) as Partial<UserSettings>) }
       : null;
   } catch {
     return null;
@@ -146,7 +146,7 @@ function BrowsingApp({
   onLogout: () => void;
 }) {
   const [db, setDb] = useState<TsundoDatabase | null>(null);
-  const [settings, setSettings] = useState<OwnerSettings | null>(
+  const [settings, setSettings] = useState<UserSettings | null>(
     authenticated ? null : GUEST_SETTINGS,
   );
   const [loadError, setLoadError] = useState(false);
@@ -157,18 +157,18 @@ function BrowsingApp({
     let active = true;
     async function load() {
       const database = await getDatabase(authenticated ? "owner" : "guest");
-      let ownerSettings = GUEST_SETTINGS;
+      let userSettings = GUEST_SETTINGS;
       if (authenticated) {
         try {
-          ownerSettings = await getSettings();
+          userSettings = await getSettings();
           localStorage.setItem(
             SETTINGS_CACHE_KEY,
-            JSON.stringify(ownerSettings),
+            JSON.stringify(userSettings),
           );
         } catch (error) {
           const cached = cachedSettings();
           if (!getAuthToken() || !cached) throw error;
-          ownerSettings = cached;
+          userSettings = cached;
         }
       }
       if (!active) return;
@@ -179,7 +179,7 @@ function BrowsingApp({
         });
       }
       setDb(database);
-      setSettings(ownerSettings);
+      setSettings(userSettings);
     }
     void load().catch(() => {
       if (active) setLoadError(true);

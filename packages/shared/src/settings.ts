@@ -4,7 +4,7 @@ export type LibraryTheme = (typeof LIBRARY_THEMES)[number];
 
 export const DEFAULT_LIBRARY_THEME: LibraryTheme = "classic";
 
-export interface OwnerPreferences {
+export interface UserPreferences {
   libraryTheme: LibraryTheme;
   showProgressBars: boolean;
   /** Home shows wishlisted titles in their own Wishlist section between
@@ -12,7 +12,7 @@ export interface OwnerPreferences {
   separateWishlist: boolean;
 }
 
-export interface OwnerSettings extends OwnerPreferences {
+export interface UserSettings extends UserPreferences {
   username: string;
 }
 

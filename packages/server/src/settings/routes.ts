@@ -1,7 +1,7 @@
 import {
   LIBRARY_THEMES,
   type LibraryTheme,
-  type OwnerSettings,
+  type UserSettings,
 } from "@tsundo/shared";
 import type { Hono } from "hono";
 import type { Kysely } from "kysely";
@@ -16,7 +16,7 @@ export function registerSettingsRoutes(
   app.get("/api/settings", async (c) => {
     const row = await getUserSettings(database, currentUserId(c));
     if (!row) return c.json({ error: "unknown user" }, 404);
-    return c.json<OwnerSettings>(row);
+    return c.json<UserSettings>(row);
   });
 
   app.patch("/api/settings", async (c) => {
@@ -57,14 +57,14 @@ export function registerSettingsRoutes(
       .execute();
     const row = await getUserSettings(database, currentUserId(c));
     if (!row) return c.json({ error: "unknown user" }, 404);
-    return c.json<OwnerSettings>(row);
+    return c.json<UserSettings>(row);
   });
 }
 
 async function getUserSettings(
   database: Kysely<Database>,
   userId: string,
-): Promise<OwnerSettings | null> {
+): Promise<UserSettings | null> {
   const row = await database
     .selectFrom("users")
     .select([
