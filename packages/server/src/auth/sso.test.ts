@@ -612,7 +612,8 @@ describe("checking the provider's answer", () => {
     second.searchParams.set("error", "bad\u001b[2Jnews\u009b");
     await browser.open(second.href);
     expect(logged()).toContain("bad [2Jnews");
-    expect(logged()).not.toMatch(/[\u001b\u009b]/);
+    expect(logged()).not.toContain("\u001b");
+    expect(logged()).not.toContain("\u009b");
   });
 });
 
