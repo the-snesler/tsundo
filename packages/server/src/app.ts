@@ -4,10 +4,10 @@ import { streamSSE } from "hono/streaming";
 import { currentUserId } from "./auth/context.js";
 import {
   createAuthMiddleware,
-  isSessionActive,
   parseRegistration,
   registerAuthRoutes,
 } from "./auth/index.js";
+import { isSessionActive } from "./auth/sessions.js";
 import { registerBooksRoutes } from "./books/routes.js";
 import { registerGamesRoutes } from "./games/routes.js";
 import { registerMoviesRoutes } from "./movies/routes.js";
