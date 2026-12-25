@@ -102,9 +102,9 @@ export type {
 export { DEFAULT_LIBRARY_THEME, LIBRARY_THEMES } from "./settings.js";
 export type {
   LibraryTheme,
-  OwnerPreferences,
+  UserPreferences,
   AuthUser,
-  OwnerSettings,
+  UserSettings,
 } from "./settings.js";
 
 export { recordItemActivity, mergeActivity } from "./activity.js";

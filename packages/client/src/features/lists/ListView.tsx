@@ -2,7 +2,7 @@ import type {
   ItemStatus,
   LibraryItem,
   MediaType,
-  OwnerSettings,
+  UserSettings,
 } from "@tsundo/shared";
 import { ITEM_STATUSES, MEDIA_TYPES, STATUS_META_GROUP } from "@tsundo/shared";
 import type { RxDocument } from "rxdb";
@@ -484,7 +484,7 @@ function ListBody({
   cards: Map<string, CardMeta>;
   view: ListViewMode;
   sort: LibrarySort;
-  settings: OwnerSettings;
+  settings: UserSettings;
   onLogOpenChange: (itemId: string, open: boolean) => void;
 }) {
   const [limit, setLimit] = useState(CHUNK);
