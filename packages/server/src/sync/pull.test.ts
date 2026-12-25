@@ -29,7 +29,7 @@ function fakeColl(rows: Array<{ doc: ReplicatedLibraryItem; seq: number }>) {
   const coll: SyncCollection<ReplicatedLibraryItem> = {
     name: `pull_test_${Math.random().toString(36).slice(2)}`,
     parse: (input) => input as ReplicatedLibraryItem,
-    fetchSince: async (sinceSeq, limit) => {
+    fetchSince: async (_userId, sinceSeq, limit) => {
       calls.push({ sinceSeq, limit });
       return rows.filter((r) => r.seq > sinceSeq).slice(0, limit);
     },
@@ -48,7 +48,7 @@ describe("pull", () => {
     ];
     const { coll, calls } = fakeColl(rows);
 
-    const res = await pull(coll, { checkpoint: null, batchSize: 100 });
+    const res = await pull(coll, "u1", { checkpoint: null, batchSize: 100 });
 
     expect(calls).toEqual([{ sinceSeq: -1, limit: 100 }]);
     expect(res.documents.map((d) => d.id)).toEqual([
@@ -66,18 +66,18 @@ describe("pull", () => {
     ];
     const { coll, calls } = fakeColl(rows);
 
-    await pull(coll, { checkpoint: { seq: 5 }, batchSize: 100 });
+    await pull(coll, "u1", { checkpoint: { seq: 5 }, batchSize: 100 });
 
     expect(calls).toEqual([{ sinceSeq: 5, limit: 100 }]);
   });
 
   it("falls back to a limit of 100 for a zero or negative batchSize", async () => {
     const { coll: collZero, calls: callsZero } = fakeColl([]);
-    await pull(collZero, { checkpoint: null, batchSize: 0 });
+    await pull(collZero, "u1", { checkpoint: null, batchSize: 0 });
     expect(callsZero).toEqual([{ sinceSeq: -1, limit: 100 }]);
 
     const { coll: collNeg, calls: callsNeg } = fakeColl([]);
-    await pull(collNeg, { checkpoint: null, batchSize: -5 });
+    await pull(collNeg, "u1", { checkpoint: null, batchSize: -5 });
     expect(callsNeg).toEqual([{ sinceSeq: -1, limit: 100 }]);
   });
 
@@ -85,7 +85,10 @@ describe("pull", () => {
     const rows = [{ doc: { ...base, id: "game:1", updatedAt: 11 }, seq: 1 }];
     const { coll } = fakeColl(rows);
 
-    const res = await pull(coll, { checkpoint: { seq: 5 }, batchSize: 100 });
+    const res = await pull(coll, "u1", {
+      checkpoint: { seq: 5 },
+      batchSize: 100,
+    });
 
     expect(res.documents).toEqual([]);
     expect(res.checkpoint).toEqual({ seq: 5 });
@@ -94,7 +97,7 @@ describe("pull", () => {
   it("returns a null checkpoint when there is no checkpoint and no rows", async () => {
     const { coll } = fakeColl([]);
 
-    const res = await pull(coll, { checkpoint: null, batchSize: 100 });
+    const res = await pull(coll, "u1", { checkpoint: null, batchSize: 100 });
 
     expect(res.documents).toEqual([]);
     expect(res.checkpoint).toBeNull();
@@ -108,7 +111,7 @@ describe("pull", () => {
     ];
     const { coll } = fakeColl(rows);
 
-    const res = await pull(coll, { checkpoint: null, batchSize: 2 });
+    const res = await pull(coll, "u1", { checkpoint: null, batchSize: 2 });
 
     expect(res.documents.map((d) => d.id)).toEqual(["game:1", "game:2"]);
     expect(res.checkpoint).toEqual({ seq: 2 });

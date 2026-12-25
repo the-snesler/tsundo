@@ -142,8 +142,8 @@ export function publicBookLink(row: ImportBookLinksTable): ImportBookLink {
  * ISBN. A source's Goodreads id usually names the edition matching its file,
  * so it is mapped to the work's best edition, the one a manual Tsundo search
  * would add. Title search comes before ISBN for the same reason; an ISBN can
- * name a translated edition. Results are saved per source so later runs skip
- * lookups.
+ * name a translated edition. Results are saved per user and source so later
+ * runs skip lookups.
  */
 export class GoodreadsBookMatcher implements BookMatcher {
   private saved?: Map<string, ImportBookLinksTable>;
@@ -151,6 +151,7 @@ export class GoodreadsBookMatcher implements BookMatcher {
 
   constructor(
     private readonly database: Kysely<Database>,
+    private readonly userId: string,
     private readonly source: BookLinkSource,
     private readonly search: (
       q: string,
@@ -219,6 +220,7 @@ export class GoodreadsBookMatcher implements BookMatcher {
       const rows = await this.database
         .selectFrom("import_book_links")
         .selectAll()
+        .where("user_id", "=", this.userId)
         .where("source", "=", this.source)
         .execute();
       this.saved = new Map(rows.map((row) => [row.external_id, row]));
@@ -232,6 +234,7 @@ export class GoodreadsBookMatcher implements BookMatcher {
       await this.database
         .selectFrom("library_items")
         .select("source_id")
+        .where("user_id", "=", this.userId)
         .where("media_type", "=", "book")
         .where("deleted", "=", 0)
         .execute()
@@ -335,9 +338,12 @@ export class GoodreadsBookMatcher implements BookMatcher {
     goodreadsId: number | null,
     method: BookLinkMethod,
   ): Promise<void> {
-    const row: ImportBookLinksTable = {
+    const key = {
+      user_id: this.userId,
       source: this.source,
       external_id: book.externalId,
+    };
+    const match = {
       title: book.title,
       authors: JSON.stringify(book.authors),
       goodreads_id: goodreadsId,
@@ -347,25 +353,27 @@ export class GoodreadsBookMatcher implements BookMatcher {
     // A manual link saved while this run was searching wins.
     await this.database
       .insertInto("import_book_links")
-      .values(row)
+      .values({ ...key, ...match })
       .onConflict((oc) =>
         oc
-          .columns(["source", "external_id"])
-          .doUpdateSet(row)
+          .columns(["user_id", "source", "external_id"])
+          .doUpdateSet(match)
           .where("import_book_links.method", "not in", USER_METHODS),
       )
       .execute();
-    this.saved?.set(book.externalId, row);
+    this.saved?.set(book.externalId, { ...key, ...match });
   }
 }
 
 export async function listBookLinks(
   database: Kysely<Database>,
+  userId: string,
   source: BookLinkSource,
 ): Promise<ImportBookLink[]> {
   const rows = await database
     .selectFrom("import_book_links")
     .selectAll()
+    .where("user_id", "=", userId)
     .where("source", "=", source)
     .orderBy("title")
     .execute();
@@ -375,6 +383,7 @@ export async function listBookLinks(
 /** Records a user choice for a book an import has already seen. */
 export async function setBookLink(
   database: Kysely<Database>,
+  userId: string,
   source: BookLinkSource,
   externalId: string,
   goodreadsId: number | null,
@@ -386,6 +395,7 @@ export async function setBookLink(
       method: goodreadsId === null ? "ignored" : "manual",
       checked_at: Date.now(),
     })
+    .where("user_id", "=", userId)
     .where("source", "=", source)
     .where("external_id", "=", externalId)
     .returningAll()
@@ -396,11 +406,13 @@ export async function setBookLink(
 /** Forgets a match so the next import matches the book automatically again. */
 export async function resetBookLink(
   database: Kysely<Database>,
+  userId: string,
   source: BookLinkSource,
   externalId: string,
 ): Promise<boolean> {
   const result = await database
     .deleteFrom("import_book_links")
+    .where("user_id", "=", userId)
     .where("source", "=", source)
     .where("external_id", "=", externalId)
     .executeTakeFirst();

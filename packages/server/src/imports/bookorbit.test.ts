@@ -48,7 +48,7 @@ async function own(
   )!;
   await db
     .insertInto("library_items")
-    .values(libraryItemDocToRow(owned, 1))
+    .values(libraryItemDocToRow("u1", owned, 1))
     .execute();
   await db
     .insertInto("book_metadata")
@@ -145,14 +145,14 @@ describe("GoodreadsBookMatcher", () => {
       goodreadsId: null,
       isbn: "9780547928227",
     }));
-    const matcher = new GoodreadsBookMatcher(db, "bookorbit", search);
+    const matcher = new GoodreadsBookMatcher(db, "u1", "bookorbit", search);
     expect(await matcher.match(hobbit, hints)).toEqual({
       goodreadsId: 2,
       method: "title",
     });
     expect(hints).toHaveBeenCalledTimes(1);
     // A later run reuses the saved match without searching or loading hints.
-    const again = new GoodreadsBookMatcher(db, "bookorbit", search);
+    const again = new GoodreadsBookMatcher(db, "u1", "bookorbit", search);
     expect(await again.match(hobbit, hints)).toMatchObject({ goodreadsId: 2 });
     expect(search).toHaveBeenCalledTimes(1);
     expect(hints).toHaveBeenCalledTimes(1);
@@ -171,7 +171,7 @@ describe("GoodreadsBookMatcher", () => {
             ),
           ],
     );
-    const matcher = new GoodreadsBookMatcher(db, "bookorbit", search);
+    const matcher = new GoodreadsBookMatcher(db, "u1", "bookorbit", search);
     expect(
       await matcher.match(
         {
@@ -197,7 +197,7 @@ describe("GoodreadsBookMatcher", () => {
           ? [result(4, "Unrelated", "Someone Else")]
           : [],
     );
-    const matcher = new GoodreadsBookMatcher(db, "bookorbit", search);
+    const matcher = new GoodreadsBookMatcher(db, "u1", "bookorbit", search);
     expect(
       await matcher.match(hobbit, async () => ({
         goodreadsId: null,
@@ -220,6 +220,7 @@ describe("GoodreadsBookMatcher", () => {
     const bestEdition = vi.fn(async (id: number) => (id === 70 ? 5907 : null));
     const matcher = new GoodreadsBookMatcher(
       db,
+      "u1",
       "bookorbit",
       search,
       Date.now,
@@ -251,6 +252,7 @@ describe("GoodreadsBookMatcher", () => {
     const bestEdition = vi.fn(async () => 5907);
     const matcher = new GoodreadsBookMatcher(
       db,
+      "u1",
       "bookorbit",
       async () => [],
       Date.now,
@@ -269,6 +271,7 @@ describe("GoodreadsBookMatcher", () => {
     const db = await database();
     const matcher = new GoodreadsBookMatcher(
       db,
+      "u1",
       "bookorbit",
       async () => [],
       Date.now,
@@ -293,7 +296,7 @@ describe("GoodreadsBookMatcher", () => {
       "J. R. R. Tolkien",
     );
     const search = vi.fn(async () => []);
-    const matcher = new GoodreadsBookMatcher(db, "bookorbit", search);
+    const matcher = new GoodreadsBookMatcher(db, "u1", "bookorbit", search);
     expect(
       await matcher.match(
         { ...hobbit, title: "The Hobbit, or There and Back Again" },
@@ -308,7 +311,7 @@ describe("GoodreadsBookMatcher", () => {
     let now = 1_000;
     const search = vi.fn(async (): Promise<BookSearchResult[]> => []);
     const make = () =>
-      new GoodreadsBookMatcher(db, "bookorbit", search, () => now);
+      new GoodreadsBookMatcher(db, "u1", "bookorbit", search, () => now);
     // Each lookup of an unmatched book runs both title searches.
     await make().match(hobbit, noHints);
     await make().match(hobbit, noHints);
@@ -320,7 +323,7 @@ describe("GoodreadsBookMatcher", () => {
     expect(search).toHaveBeenCalledTimes(6);
 
     const service = new ImportService(db, vi.fn());
-    await service.setBookLink("bookorbit", "7", 99);
+    await service.setBookLink("u1", "bookorbit", "7", 99);
     now += RETRY_UNMATCHED_MS + 1;
     expect(
       await make().match({ ...hobbit, title: "Renamed" }, noHints),
@@ -332,25 +335,35 @@ describe("GoodreadsBookMatcher", () => {
     const db = await database();
     const service = new ImportService(db, vi.fn());
     // Seed the row so the concurrent manual update has something to change.
-    await new GoodreadsBookMatcher(db, "bookorbit", async () => []).match(
+    await new GoodreadsBookMatcher(db, "u1", "bookorbit", async () => []).match(
       { ...hobbit, title: "Old title" },
       noHints,
     );
-    const matcher = new GoodreadsBookMatcher(db, "bookorbit", async () => {
-      await service.setBookLink("bookorbit", "7", 42);
-      return [];
-    });
+    const matcher = new GoodreadsBookMatcher(
+      db,
+      "u1",
+      "bookorbit",
+      async () => {
+        await service.setBookLink("u1", "bookorbit", "7", 42);
+        return [];
+      },
+    );
     await matcher.match(hobbit, noHints);
-    expect(await service.listBookLinks("bookorbit")).toEqual([
+    expect(await service.listBookLinks("u1", "bookorbit")).toEqual([
       expect.objectContaining({ goodreadsId: 42, method: "manual" }),
     ]);
   });
 
   it("reports failed searches without saving the book", async () => {
     const db = await database();
-    const matcher = new GoodreadsBookMatcher(db, "bookorbit", async () => {
-      throw new Error("Goodreads search failed: 503");
-    });
+    const matcher = new GoodreadsBookMatcher(
+      db,
+      "u1",
+      "bookorbit",
+      async () => {
+        throw new Error("Goodreads search failed: 503");
+      },
+    );
     await expect(matcher.match(hobbit, noHints)).rejects.toBeInstanceOf(
       GoodreadsLookupError,
     );
@@ -861,7 +874,7 @@ describe("BookOrbit connection settings and links", () => {
         .selectFrom("import_connections")
         .select(["base_url", "api_key", "account", "access_token"])
         .executeTakeFirstOrThrow();
-    await service.save("bookorbit", {
+    await service.save("u1", "bookorbit", {
       enabled: false,
       schedule: "",
       account: "",
@@ -880,7 +893,7 @@ describe("BookOrbit connection settings and links", () => {
       .set({ account: "reader" })
       .execute();
     // Unchanged server and key keep the account the last import reported.
-    await service.save("bookorbit", {
+    await service.save("u1", "bookorbit", {
       enabled: true,
       schedule: "0 3 * * *",
       account: "",
@@ -890,16 +903,16 @@ describe("BookOrbit connection settings and links", () => {
       base_url: "https://bookorbit.example",
       account: "reader",
     });
-    await service.save("bookorbit", {
+    await service.save("u1", "bookorbit", {
       enabled: false,
       schedule: "",
       account: "reader",
       baseUrl: "https://other.example",
     });
     expect(await saved()).toMatchObject({ account: "" });
-    await service.disconnect("bookorbit");
+    await service.disconnect("u1", "bookorbit");
     await expect(
-      service.save("bookorbit", {
+      service.save("u1", "bookorbit", {
         enabled: false,
         schedule: "",
         account: "",
@@ -916,16 +929,16 @@ describe("BookOrbit connection settings and links", () => {
       warnings: [],
       account: "reader",
     }));
-    await service.save("bookorbit", {
+    await service.save("u1", "bookorbit", {
       enabled: false,
       schedule: "",
       account: "",
       baseUrl: "https://bookorbit.example",
       apiKey: FAKE_KEY,
     });
-    await service.run("bookorbit");
+    await service.run("u1", "bookorbit");
     expect(
-      (await service.list()).find((row) => row.source === "bookorbit"),
+      (await service.list("u1")).find((row) => row.source === "bookorbit"),
     ).toMatchObject({ account: "reader", lastError: null });
   });
 
@@ -946,7 +959,8 @@ describe("BookOrbit connection settings and links", () => {
         last_run_at: null,
         last_error: null,
         last_result: null,
-      })
+        // This release predates user_id.
+      } as never)
       .execute();
     const link = (
       external_id: string,
@@ -967,12 +981,12 @@ describe("BookOrbit connection settings and links", () => {
         link("1", "none", null),
         link("2", "title", 9),
         link("3", "manual", 8),
-      ])
+      ] as never)
       .execute();
     await runMigrations(db);
     const service = new ImportService(db, vi.fn());
     expect(
-      (await service.list()).find((row) => row.source === "bookorbit"),
+      (await service.list("owner")).find((row) => row.source === "bookorbit"),
     ).toMatchObject({
       enabled: false,
       schedule: "",
@@ -996,11 +1010,15 @@ describe("BookOrbit connection settings and links", () => {
   it("lists, links, ignores and resets matches over HTTP; disconnect forgets them", async () => {
     const db = await database();
     const service = new ImportService(db, vi.fn());
-    await new GoodreadsBookMatcher(db, "bookorbit", async () => []).match(
+    await new GoodreadsBookMatcher(db, "u1", "bookorbit", async () => []).match(
       hobbit,
       noHints,
     );
     const app = new Hono();
+    app.use("/api/*", async (c, next) => {
+      c.set("user", { id: "u1", username: "one", isAdmin: true });
+      await next();
+    });
     registerImportRoutes(app, service);
     const put = (body: unknown, id = "7") =>
       app.request(`/api/imports/bookorbit/links/${id}`, {
@@ -1037,13 +1055,13 @@ describe("BookOrbit connection settings and links", () => {
         })
       ).status,
     ).toBe(200);
-    expect(await service.listBookLinks("bookorbit")).toEqual([]);
+    expect(await service.listBookLinks("u1", "bookorbit")).toEqual([]);
 
-    await new GoodreadsBookMatcher(db, "bookorbit", async () => []).match(
+    await new GoodreadsBookMatcher(db, "u1", "bookorbit", async () => []).match(
       hobbit,
       noHints,
     );
-    await service.disconnect("bookorbit");
-    expect(await service.listBookLinks("bookorbit")).toEqual([]);
+    await service.disconnect("u1", "bookorbit");
+    expect(await service.listBookLinks("u1", "bookorbit")).toEqual([]);
   });
 });

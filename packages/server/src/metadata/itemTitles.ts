@@ -1,14 +1,9 @@
-import {
-  itemTitle,
-  type LibraryItem,
-  type MediaType,
-  type ReplicatedLibraryItem,
-} from "@tsundo/shared";
+import { itemTitle, type LibraryItem, type MediaType } from "@tsundo/shared";
 import type { Kysely } from "kysely";
 import { nextRev } from "../db/sequence.js";
 import type { Database } from "../db/types.js";
 import { libraryItemRowToDoc } from "../sync/row.js";
-import { emitChange } from "../sync/stream.js";
+import { emitChanges, type Change } from "../sync/stream.js";
 import { withCollectionWriteLock } from "../sync/writeQueue.js";
 
 /**
@@ -94,7 +89,8 @@ export async function cachedItemTitles(
 }
 
 /**
- * Writes `titles` to the items that still have none. A title is not a user
+ * Writes `titles` (keyed by item id) to every user's items that still have
+ * none. A title is not a user
  * edit, so `updatedAt` stays put; each written item takes a new seq and is
  * broadcast, so every device receives it. Returns how many were written.
  */
@@ -103,34 +99,35 @@ export async function writeItemTitles(
   titles: ReadonlyMap<string, string>,
 ): Promise<number> {
   if (titles.size === 0) return 0;
-  const written: ReplicatedLibraryItem[] = [];
-  let latestSeq = 0;
+  const written: Change[] = [];
   await withCollectionWriteLock("library_items", async () => {
     await database.transaction().execute(async (trx) => {
-      for (const [id, title] of titles) {
-        // Re-read under the lock: a push may have titled it meanwhile.
-        const row = await trx
-          .selectFrom("library_items")
-          .selectAll()
-          .where("id", "=", id)
-          .executeTakeFirst();
-        if (!row || row.deleted || row.title) continue;
+      // Read under the lock: a push may have titled some meanwhile.
+      const rows = await trx
+        .selectFrom("library_items")
+        .selectAll()
+        .where("deleted", "=", 0)
+        .where("title", "=", "")
+        .orderBy("seq")
+        .execute();
+      for (const row of rows) {
+        const title = titles.get(row.id);
+        if (!title) continue;
         const seq = nextRev("library_items");
-        const doc = { ...libraryItemRowToDoc(row), title };
         await trx
           .updateTable("library_items")
           .set({ title, seq })
-          .where("id", "=", id)
+          .where("user_id", "=", row.user_id)
+          .where("id", "=", row.id)
           .execute();
-        written.push(doc);
-        latestSeq = seq;
+        written.push({
+          userId: row.user_id,
+          doc: { ...libraryItemRowToDoc(row), title },
+          seq,
+        });
       }
     });
-    if (written.length > 0)
-      emitChange("library_items", {
-        documents: written,
-        checkpoint: { seq: latestSeq },
-      });
+    emitChanges("library_items", written);
   });
   return written.length;
 }
@@ -148,7 +145,7 @@ export interface TitleSource {
 const lastAttempts = new Map<string, number>();
 
 /**
- * Titles every live item that has none: from the metadata cache first,
+ * Titles every user's live items that have none: from the metadata cache first,
  * then by fetching missing cards through each medium's normal cache-fill
  * path, a bounded batch per medium per pass. Ids upstream could not
  * resolve rest for a day. Returns how many items were titled.
@@ -168,6 +165,8 @@ export async function runItemTitlePass(
 ): Promise<number> {
   const rows = await database
     .selectFrom("library_items")
+    // One row per title, however many users own it.
+    .distinct()
     .select(["id", "media_type", "source_id"])
     .where("deleted", "=", 0)
     .where("title", "=", "")

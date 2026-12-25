@@ -26,15 +26,16 @@ export interface SyncCollection<TDoc extends ReplicatedDoc> {
    * stored and broadcast, so the pushing client receives it too.
    */
   prepare?(doc: TDoc, master: TDoc | null): Promise<TDoc>;
-  /** Documents with seq > `sinceSeq`, ordered by seq asc, capped at `limit`. */
+  /** The user's documents with seq > `sinceSeq`, ordered by seq asc, capped at `limit`. */
   fetchSince(
+    userId: string,
     sinceSeq: number,
     limit: number,
   ): Promise<Array<{ doc: TDoc; seq: number }>>;
-  /** The current master state for an id, or null if absent. */
-  fetchById(id: string): Promise<TDoc | null>;
-  /** Insert or replace the document at the given server-assigned seq. */
-  upsert(doc: TDoc, seq: number): Promise<void>;
+  /** The user's current master state for an id, or null if absent. */
+  fetchById(userId: string, id: string): Promise<TDoc | null>;
+  /** Insert or replace the user's document at the given server-assigned seq. */
+  upsert(userId: string, doc: TDoc, seq: number): Promise<void>;
 }
 
 /**

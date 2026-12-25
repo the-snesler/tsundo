@@ -31,6 +31,7 @@ beforeEach(async () => {
   app.use("/api/*", async (c, next) => {
     if (c.req.header("authorization") !== "Bearer owner")
       return c.json({ error: "unauthorized" }, 401);
+    c.set("user", { id: "u1", username: "one", isAdmin: true });
     await next();
   });
   routes.registerCalendarSettingsRoutes(app, database);
@@ -44,6 +45,7 @@ async function seed() {
     .insertInto("library_items")
     .values(
       libraryItemDocToRow(
+        "u1",
         {
           id: "game:1",
           mediaType: "game",
@@ -73,7 +75,7 @@ async function seed() {
 }
 
 describe("private calendar subscription", () => {
-  it("requires owner authentication for management and a secret for reads", async () => {
+  it("requires a session for management and a secret for reads", async () => {
     expect(
       (await app.request("/api/settings/calendar", { method: "POST" })).status,
     ).toBe(401);
@@ -131,17 +133,17 @@ describe("private calendar subscription", () => {
     await sql`INSERT INTO game_metadata (igdb_id, name, genres, platforms, fetched_at)
       VALUES (2, 'Not in collection', '[]', '[]', 1)`.execute(database);
     expect(
-      (await readCalendarEntries(database)).map((entry) => entry.kind),
+      (await readCalendarEntries(database, "u1")).map((entry) => entry.kind),
     ).toEqual(["completion", "release"]);
     await database
       .updateTable("library_items")
       .set({ status: "dropped" })
       .execute();
     expect(
-      (await readCalendarEntries(database)).map((entry) => entry.kind),
+      (await readCalendarEntries(database, "u1")).map((entry) => entry.kind),
     ).toEqual(["completion"]);
     await database.updateTable("library_items").set({ deleted: 1 }).execute();
-    expect(await readCalendarEntries(database)).toEqual([]);
+    expect(await readCalendarEntries(database, "u1")).toEqual([]);
   });
 
   it("exports cached TV catalogs and next episodes once per episode, plus movie and book releases", async () => {
@@ -195,6 +197,7 @@ describe("private calendar subscription", () => {
     );
     const entries = await readCalendarEntries(
       database,
+      "u1",
       "2026-10-18",
       "2026-10-18",
     );

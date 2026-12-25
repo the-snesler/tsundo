@@ -1,6 +1,7 @@
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
+import { currentUserId } from "./auth/context.js";
 import { createAuthMiddleware, registerAuthRoutes } from "./auth/index.js";
 import { registerBooksRoutes } from "./books/routes.js";
 import { registerGamesRoutes } from "./games/routes.js";
@@ -103,7 +104,7 @@ function registerSyncRoutes<TDoc extends ReplicatedDoc>(
       checkpoint?: { seq: number } | null;
       batchSize?: number;
     }>();
-    const result = await pull(coll, {
+    const result = await pull(coll, currentUserId(c), {
       checkpoint: body.checkpoint ?? null,
       batchSize: body.batchSize ?? 100,
     });
@@ -113,15 +114,16 @@ function registerSyncRoutes<TDoc extends ReplicatedDoc>(
   // Push: client sends changed docs; server returns conflicting master docs.
   app.post(`${base}/push`, async (c) => {
     const rows = await c.req.json<PushRow<TDoc>[]>();
-    const conflicts = await push(coll, rows);
+    const conflicts = await push(coll, currentUserId(c), rows);
     return c.json(conflicts);
   });
 
-  // Stream: SSE feed of this collection's changes, so a second instance updates live.
+  // Stream: SSE feed of the user's changes, so their second instance updates live.
   app.get(`${base}/stream`, (c) => {
+    const userId = currentUserId(c);
     return streamSSE(c, async (stream) => {
       let closed = false;
-      const unsub = onChange(coll.name, (event) => {
+      const unsub = onChange(coll.name, userId, (event) => {
         void stream.writeSSE({ data: JSON.stringify(event) }).catch(() => {});
       });
       stream.onAbort(() => {

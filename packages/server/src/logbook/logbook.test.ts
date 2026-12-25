@@ -27,6 +27,7 @@ beforeEach(async () => {
   app.use("/api/*", async (c, next) => {
     if (c.req.header("authorization") !== "Bearer owner")
       return c.json({ error: "unauthorized" }, 401);
+    c.set("user", { id: "u1", username: "one", isAdmin: true });
     await next();
   });
   routes.registerLogbookFeedSettingsRoutes(app, database);
@@ -46,6 +47,7 @@ function item(
     string,
   ];
   return libraryItemDocToRow(
+    "u1",
     {
       id,
       mediaType,

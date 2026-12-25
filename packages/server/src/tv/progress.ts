@@ -14,9 +14,9 @@ import { nextRev } from "../db/sequence.js";
 import type { Database } from "../db/types.js";
 import { isCardFresh } from "../metadata/freshness.js";
 import { refreshCards } from "../metadata/releaseRefresh.js";
-import { libraryItemDocToRow, libraryItemRowToDoc } from "../sync/row.js";
+import { libraryItemRowToDoc, upsertLibraryItem } from "../sync/row.js";
 import { recordServerActivity } from "../imports/merge.js";
-import { emitChange } from "../sync/stream.js";
+import { emitChanges, type Change } from "../sync/stream.js";
 import { withCollectionWriteLock } from "../sync/writeQueue.js";
 import { tvMetadataCollection } from "./routes.js";
 
@@ -94,6 +94,7 @@ export function decideTvStatus(
 }
 
 export interface TvProgressChange {
+  userId: string;
   id: string;
   name: string;
   from: ItemStatus;
@@ -103,15 +104,17 @@ export interface TvProgressChange {
 
 export interface TvProgressOptions {
   now?: number;
-  /** Limit the pass to these library item ids (e.g. a just-imported batch). */
-  itemIds?: string[];
+  /** Limit the pass to these items of one user (e.g. a just-imported batch);
+   *  without it the pass covers every user. */
+  only?: { userId: string; itemIds: string[] };
   refreshLimit?: number;
   shouldStop?: () => boolean;
 }
 
 /**
- * One bounded pass: refresh the stalest TV cards of active/finished shows,
- * apply {@link decideTvStatus}, and sync any status changes to clients.
+ * One bounded pass over every user's shows: refresh the stalest TV cards of
+ * active/finished ones (once per show, however many users track it), apply
+ * {@link decideTvStatus} per user, and sync any status changes to clients.
  *
  * Edge-triggered: each item's last seen state lives in `tv_progress`, and a
  * status is only written when that state changes (a new episode airs, a
@@ -122,19 +125,22 @@ export async function runTvProgressPass(
   database: Kysely<Database> = defaultDb,
   {
     now = Date.now(),
-    itemIds,
+    only,
     refreshLimit = TV_PROGRESS_REFRESH_LIMIT,
     shouldStop = () => false,
   }: TvProgressOptions = {},
 ): Promise<TvProgressChange[]> {
-  if (itemIds?.length === 0) return [];
+  if (only?.itemIds.length === 0) return [];
   let query = database
     .selectFrom("library_items")
     .selectAll()
     .where("media_type", "=", "tv")
     .where("deleted", "=", 0)
     .where("status", "in", TRACKED);
-  if (itemIds) query = query.where("id", "in", itemIds);
+  if (only)
+    query = query
+      .where("user_id", "=", only.userId)
+      .where("id", "in", only.itemIds);
   const rows = await query.execute();
   const tmdbIds = [
     ...new Set(
@@ -173,38 +179,36 @@ export async function runTvProgressPass(
   if (shouldStop()) return [];
 
   const today = new Date(now).toISOString().slice(0, 10);
+  let seenQuery = database.selectFrom("tv_progress").selectAll();
+  if (only) seenQuery = seenQuery.where("user_id", "=", only.userId);
+  const itemKey = (userId: string, itemId: string) => `${userId}|${itemId}`;
   const seen = new Map(
-    (
-      await database
-        .selectFrom("tv_progress")
-        .selectAll()
-        .where(
-          "item_id",
-          "in",
-          rows.map((row) => row.id),
-        )
-        .execute()
-    ).map((record) => [record.item_id, record.state_key]),
+    (await seenQuery.execute()).map((record) => [
+      itemKey(record.user_id, record.item_id),
+      record.state_key,
+    ]),
   );
   const pending = rows.filter((row) => {
     const card = cards.get(Number(row.source_id))?.card;
     const decision = card
       ? decideTvStatus(libraryItemRowToDoc(row), card, today)
       : null;
-    return decision && seen.get(row.id) !== decision.stateKey;
+    return (
+      decision && seen.get(itemKey(row.user_id, row.id)) !== decision.stateKey
+    );
   });
   if (pending.length === 0) return [];
 
   const changes: TvProgressChange[] = [];
-  const written: ReplicatedLibraryItem[] = [];
-  let latestSeq = 0;
+  const written: Change[] = [];
   await withCollectionWriteLock("library_items", async () => {
     await database.transaction().execute(async (trx) => {
-      for (const { id, source_id } of pending) {
+      for (const { user_id: userId, id, source_id } of pending) {
         // Re-read under the lock: a client push may have landed meanwhile.
         const row = await trx
           .selectFrom("library_items")
           .selectAll()
+          .where("user_id", "=", userId)
           .where("id", "=", id)
           .executeTakeFirst();
         const card = cards.get(Number(source_id))!.card;
@@ -226,15 +230,10 @@ export async function runTvProgressPass(
             "tv-progress",
           );
           const seq = nextRev("library_items");
-          const record = libraryItemDocToRow(doc, seq);
-          await trx
-            .insertInto("library_items")
-            .values(record)
-            .onConflict((oc) => oc.column("id").doUpdateSet(record))
-            .execute();
-          written.push(doc);
-          latestSeq = seq;
+          await upsertLibraryItem(trx, userId, doc, seq);
+          written.push({ userId, doc, seq });
           changes.push({
+            userId,
             id,
             name: card.name,
             from: current.status,
@@ -245,12 +244,13 @@ export async function runTvProgressPass(
         await trx
           .insertInto("tv_progress")
           .values({
+            user_id: userId,
             item_id: id,
             state_key: decision.stateKey,
             evaluated_at: now,
           })
           .onConflict((oc) =>
-            oc.column("item_id").doUpdateSet({
+            oc.columns(["user_id", "item_id"]).doUpdateSet({
               state_key: decision.stateKey,
               evaluated_at: now,
             }),
@@ -258,15 +258,11 @@ export async function runTvProgressPass(
           .execute();
       }
     });
-    if (written.length)
-      emitChange("library_items", {
-        documents: written,
-        checkpoint: { seq: latestSeq },
-      });
+    emitChanges("library_items", written);
   });
   for (const change of changes)
     console.info(
-      `[tv-progress] ${change.name} (${change.id}): ${change.from} -> ${change.to} (${change.state})`,
+      `[tv-progress] ${change.name} (${change.id}, user ${change.userId}): ${change.from} -> ${change.to} (${change.state})`,
     );
   return changes;
 }

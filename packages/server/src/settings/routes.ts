@@ -5,18 +5,17 @@ import {
 } from "@tsundo/shared";
 import type { Hono } from "hono";
 import type { Kysely } from "kysely";
+import { currentUserId } from "../auth/context.js";
 import { db as defaultDb } from "../db/index.js";
 import type { Database } from "../db/types.js";
-
-const OWNER_ID = "owner";
 
 export function registerSettingsRoutes(
   app: Hono,
   database: Kysely<Database> = defaultDb,
 ): void {
   app.get("/api/settings", async (c) => {
-    const row = await getOwnerSettings(database);
-    if (!row) return c.json({ error: "owner is not configured" }, 404);
+    const row = await getUserSettings(database, currentUserId(c));
+    if (!row) return c.json({ error: "unknown user" }, 404);
     return c.json<OwnerSettings>(row);
   });
 
@@ -52,28 +51,29 @@ export function registerSettingsRoutes(
     }
 
     await database
-      .updateTable("auth_owner")
+      .updateTable("users")
       .set({ ...updates, updated_at: Date.now() })
-      .where("id", "=", OWNER_ID)
+      .where("id", "=", currentUserId(c))
       .execute();
-    const row = await getOwnerSettings(database);
-    if (!row) return c.json({ error: "owner is not configured" }, 404);
+    const row = await getUserSettings(database, currentUserId(c));
+    if (!row) return c.json({ error: "unknown user" }, 404);
     return c.json<OwnerSettings>(row);
   });
 }
 
-async function getOwnerSettings(
+async function getUserSettings(
   database: Kysely<Database>,
+  userId: string,
 ): Promise<OwnerSettings | null> {
   const row = await database
-    .selectFrom("auth_owner")
+    .selectFrom("users")
     .select([
       "username",
       "library_theme",
       "show_progress_bars",
       "separate_wishlist",
     ])
-    .where("id", "=", OWNER_ID)
+    .where("id", "=", userId)
     .executeTakeFirst();
   return row
     ? {

@@ -18,7 +18,7 @@ import { mergeImportedItem } from "../imports/merge.js";
 import type { SyncCollection } from "./collection.js";
 import { pull } from "./pull.js";
 import { push } from "./push.js";
-import { libraryItemDocToRow, libraryItemRowToDoc } from "./row.js";
+import { libraryItemRowToDoc, upsertLibraryItem } from "./row.js";
 import { onChange } from "./stream.js";
 import { withCollectionWriteLock } from "./writeQueue.js";
 
@@ -40,7 +40,7 @@ beforeEach(async () => {
           if (
             gateSelect &&
             query.sql.startsWith('select * from "library_items"') &&
-            query.parameters[0] === "movie:2"
+            query.parameters[1] === "movie:2"
           ) {
             const gate = gateSelect;
             gateSelect = undefined;
@@ -62,26 +62,23 @@ function collection(): SyncCollection<ReplicatedLibraryItem> {
   return {
     name: "library_items",
     parse: (input) => libraryItemDocSchema.parse(input),
-    async fetchById(id) {
+    async fetchById(userId, id) {
       const row = await database
         .selectFrom("library_items")
         .selectAll()
+        .where("user_id", "=", userId)
         .where("id", "=", id)
         .executeTakeFirst();
       return row ? libraryItemRowToDoc(row) : null;
     },
-    async upsert(doc, seq) {
-      const row = libraryItemDocToRow(doc, seq);
-      await database
-        .insertInto("library_items")
-        .values(row)
-        .onConflict((oc) => oc.column("id").doUpdateSet(row))
-        .execute();
+    async upsert(userId, doc, seq) {
+      await upsertLibraryItem(database, userId, doc, seq);
     },
-    async fetchSince(seq, limit) {
+    async fetchSince(userId, seq, limit) {
       const rows = await database
         .selectFrom("library_items")
         .selectAll()
+        .where("user_id", "=", userId)
         .where("seq", ">", seq)
         .orderBy("seq")
         .limit(limit)
@@ -106,7 +103,7 @@ async function importService(
   load: ConstructorParameters<typeof ImportService>[1],
 ) {
   const service = new ImportService(database, load);
-  await service.save("trakt", {
+  await service.save("u1", "trakt", {
     enabled: false,
     schedule: "",
     account: "reader",
@@ -132,7 +129,7 @@ describe("serialized collection writes", () => {
       loadingSource.resolve();
       return source.promise;
     });
-    const imported = service.run("trakt");
+    const imported = service.run("u1", "trakt");
     await loadingSource.promise;
     const selectEntered = Promise.withResolvers<void>();
     const releaseSelect = Promise.withResolvers<void>();
@@ -141,12 +138,12 @@ describe("serialized collection writes", () => {
       await releaseSelect.promise;
     };
     const checkpoints: number[] = [];
-    const unsubscribe = onChange("library_items", (event) =>
+    const unsubscribe = onChange("library_items", "u1", (event) =>
       checkpoints.push(event.checkpoint.seq),
     );
     try {
       const coll = collection();
-      const pushed = push(coll, [
+      const pushed = push(coll, "u1", [
         { newDocumentState: doc(), assumedMasterState: null },
       ]);
       await selectEntered.promise;
@@ -158,11 +155,14 @@ describe("serialized collection writes", () => {
         warnings: [],
       });
       await nextTurn();
-      const concurrentPull = pull(coll, { checkpoint: null, batchSize: 100 });
+      const concurrentPull = pull(coll, "u1", {
+        checkpoint: null,
+        batchSize: 100,
+      });
       releaseSelect.resolve();
       const first = await concurrentPull;
       await Promise.all([imported, pushed]);
-      const second = await pull(coll, {
+      const second = await pull(coll, "u1", {
         checkpoint: first.checkpoint,
         batchSize: 100,
       });
@@ -182,7 +182,7 @@ describe("serialized collection writes", () => {
       const coll = collection();
       const master = operation === "update" ? doc() : null;
       if (master) {
-        await coll.upsert(master, 1);
+        await coll.upsert("u1", master, 1);
         initSequence("library_items", 1);
       }
       const first = { ...doc(), notes: "First writer", updatedAt: 200 };
@@ -191,8 +191,8 @@ describe("serialized collection writes", () => {
       const releaseRead = Promise.withResolvers<void>();
       let reads = 0;
       const originalRead = coll.fetchById;
-      coll.fetchById = async (id) => {
-        const result = await originalRead(id);
+      coll.fetchById = async (userId, id) => {
+        const result = await originalRead(userId, id);
         reads++;
         if (reads === 1) {
           firstRead.resolve();
@@ -200,11 +200,11 @@ describe("serialized collection writes", () => {
         }
         return result;
       };
-      const firstPush = push(coll, [
+      const firstPush = push(coll, "u1", [
         { newDocumentState: first, assumedMasterState: master },
       ]);
       await firstRead.promise;
-      const secondPush = push(coll, [
+      const secondPush = push(coll, "u1", [
         { newDocumentState: second, assumedMasterState: master },
       ]);
       await nextTurn();
@@ -213,7 +213,7 @@ describe("serialized collection writes", () => {
       const results = await Promise.all([firstPush, secondPush]);
       expect(readsBeforeRelease).toBe(1);
       expect(results).toEqual([[], [first]]);
-      expect(await originalRead(first.id)).toEqual(first);
+      expect(await originalRead("u1", first.id)).toEqual(first);
     },
   );
 
@@ -221,23 +221,23 @@ describe("serialized collection writes", () => {
     const coll = collection();
     const originalWrite = coll.upsert;
     let fail = true;
-    coll.upsert = async (item, seq) => {
+    coll.upsert = async (userId, item, seq) => {
       if (fail) {
         fail = false;
         throw new Error("Temporary failure");
       }
-      await originalWrite(item, seq);
+      await originalWrite(userId, item, seq);
     };
-    const failed = push(coll, [
+    const failed = push(coll, "u1", [
       { newDocumentState: doc(), assumedMasterState: null },
     ]);
-    const recovered = push(coll, [
+    const recovered = push(coll, "u1", [
       { newDocumentState: doc("3"), assumedMasterState: null },
     ]);
     const results = await Promise.allSettled([failed, recovered]);
     expect(results[0].status).toBe("rejected");
     expect(results[1]).toEqual({ status: "fulfilled", value: [] });
-    expect(await coll.fetchById("movie:3")).toEqual(doc("3"));
+    expect(await coll.fetchById("u1", "movie:3")).toEqual(doc("3"));
   });
 
   it("releases the write queue after an import transaction rolls back", async () => {
@@ -249,13 +249,13 @@ describe("serialized collection writes", () => {
       skipped: 0,
       warnings: [],
     }));
-    await expect(service.run("trakt")).rejects.toThrow();
+    await expect(service.run("u1", "trakt")).rejects.toThrow();
     const coll = collection();
     await expect(
-      push(coll, [{ newDocumentState: doc(), assumedMasterState: null }]),
+      push(coll, "u1", [{ newDocumentState: doc(), assumedMasterState: null }]),
     ).resolves.toEqual([]);
-    expect(await coll.fetchById("movie:1")).toBeNull();
-    expect(await coll.fetchById("movie:2")).toEqual(doc());
+    expect(await coll.fetchById("u1", "movie:1")).toBeNull();
+    expect(await coll.fetchById("u1", "movie:2")).toEqual(doc());
   });
 
   it("keeps unrelated collection queues independent", async () => {

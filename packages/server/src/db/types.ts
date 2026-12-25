@@ -4,8 +4,13 @@
  * LibraryItem contract in sync/row.ts.
  */
 
-/** Synced library item — contract fields + server-owned replication cursor. */
+/**
+ * Synced library item — contract fields + server-owned replication cursor.
+ * Primary key (user_id, id): the wire id repeats across users.
+ */
 export interface LibraryItemsTable {
+  /** users.id */
+  user_id: string;
   id: string;
   media_type: string;
   source_id: string;
@@ -199,11 +204,16 @@ export interface BookMetadataTable {
   detail_fetched_at: number | null;
 }
 
-/** Single-user password record. Exactly one row is expected, keyed by "owner". */
-export interface AuthOwnerTable {
+/** Accounts. `id` is opaque and permanent; every user-owned row refers to it. */
+export interface UsersTable {
   id: string;
   username: string;
-  password_hash: string;
+  /** Lowercased username; unique, and what sign-in looks up. */
+  username_key: string;
+  /** NULL when the account has no password. */
+  password_hash: string | null;
+  /** 0 | 1 — recorded and reported, but gates nothing yet */
+  is_admin: number;
   library_theme: string;
   /** 0 | 1 — SQLite has no native boolean */
   show_progress_bars: number;
@@ -219,6 +229,7 @@ export interface AuthOwnerTable {
  */
 export interface AuthSessionsTable {
   id: string;
+  user_id: string;
   token_hash: string;
   created_at: number;
   last_seen_at: number;
@@ -233,22 +244,23 @@ export interface MigrationsTable {
   applied_at: number;
 }
 
+/** One row per user; no row means the feed is off. */
 export interface CalendarSubscriptionTable {
-  id: string;
+  user_id: string;
   token_hash: string;
   created_at: number;
 }
 
-/** The public logbook feed's token hash; no row means the feed is off. */
+/** A user's public logbook feed token hash; no row means the feed is off. */
 export interface LogbookFeedTable {
-  id: string;
+  user_id: string;
   token_hash: string;
   created_at: number;
 }
 
 /** Server-only integration secrets; never part of library replication. */
 export interface NotificationSettingsTable {
-  id: string;
+  user_id: string;
   enabled: number;
   endpoint: string;
   destinations: string;
@@ -256,7 +268,9 @@ export interface NotificationSettingsTable {
   updated_at: number;
 }
 
+/** Primary key (user_id, id): two users may be reminded of one release. */
 export interface NotificationDeliveriesTable {
+  user_id: string;
   id: string;
   event_key: string;
   event_date: string;
@@ -278,7 +292,7 @@ export interface Database {
   movie_metadata: MovieMetadataTable;
   tv_metadata: TvMetadataTable;
   book_metadata: BookMetadataTable;
-  auth_owner: AuthOwnerTable;
+  users: UsersTable;
   auth_sessions: AuthSessionsTable;
   migrations: MigrationsTable;
   calendar_subscription: CalendarSubscriptionTable;
@@ -346,6 +360,7 @@ export interface CoverHashesTable {
  * show's state changes, never repeatedly undoing a manual choice.
  */
 export interface TvProgressTable {
+  user_id: string;
   /** library_items.id, e.g. "tv:1396" */
   item_id: string;
   /** `${TvWatchState}@${episodeKey}` of the latest aired episode */
@@ -354,6 +369,7 @@ export interface TvProgressTable {
 }
 
 export interface ImportConnectionsTable {
+  user_id: string;
   source: string;
   enabled: number;
   schedule: string;
@@ -372,9 +388,9 @@ export interface ImportConnectionsTable {
   last_preview: string | null;
 }
 
-/** Server-only import settings; the single row `default` holds the default policy. */
+/** Server-only import settings: each user's default policy. */
 export interface ImportSettingsTable {
-  id: string;
+  user_id: string;
   /** JSON ImportPolicy */
   policy: string;
 }
@@ -385,6 +401,7 @@ export interface ImportSettingsTable {
  * `tv_progress`), never repeatedly undoing a manual choice.
  */
 export interface ImportItemsTable {
+  user_id: string;
   source: string;
   /** library_items.id, e.g. "game:1942" */
   item_id: string;
@@ -395,6 +412,7 @@ export interface ImportItemsTable {
 
 /** Server-only source book → Goodreads ID matches, cached across import runs. */
 export interface ImportBookLinksTable {
+  user_id: string;
   source: string;
   external_id: string;
   title: string;
