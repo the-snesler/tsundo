@@ -33,7 +33,11 @@ export type AppOutletContext = {
   /** Whose data is shown; per-user browser storage is filed under it. */
   scope: UserScope;
   settings: UserSettings;
-  setSettings: (settings: UserSettings) => void;
+  /** Pass a function to change part of it: a response may arrive after other
+   *  changes. */
+  setSettings: (
+    update: UserSettings | ((current: UserSettings) => UserSettings),
+  ) => void;
   authenticated: boolean;
   requestLogin: () => void;
 };
@@ -263,6 +267,7 @@ function BrowsingApp({
         onLogin={requestLogin}
         authenticated={authenticated}
         username={settings.username}
+        publicProfile={settings.publicProfile}
         open={navOpen}
         onClose={() => setNavOpen(false)}
       />
@@ -274,7 +279,12 @@ function BrowsingApp({
               db,
               scope,
               settings,
-              setSettings,
+              setSettings: (update) =>
+                setSettings((current) =>
+                  typeof update !== "function"
+                    ? update
+                    : current && update(current),
+                ),
               authenticated,
               requestLogin,
             } satisfies AppOutletContext

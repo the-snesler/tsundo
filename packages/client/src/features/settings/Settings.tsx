@@ -274,7 +274,7 @@ function UsernameForm({
   setSettings,
 }: {
   settings: UserSettings;
-  setSettings: (settings: UserSettings) => void;
+  setSettings: AppOutletContext["setSettings"];
 }) {
   const [username, setUsername] = useState(settings.username);
   const [password, setPassword] = useState("");
@@ -292,7 +292,7 @@ function UsernameForm({
       const trimmed = username.trim();
       setUsername(trimmed);
       setPassword("");
-      setSettings({ ...settings, username: trimmed });
+      setSettings((current) => ({ ...current, username: trimmed }));
       setMessage("Username changed. Other sessions were signed out.");
     } catch (error) {
       setError(credentialError(error));

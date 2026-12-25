@@ -67,13 +67,15 @@ async function getUserSettings(
 ): Promise<UserSettings | null> {
   const row = await database
     .selectFrom("users")
+    .leftJoin("logbook_feed", "logbook_feed.user_id", "users.id")
     .select([
       "username",
       "library_theme",
       "show_progress_bars",
       "separate_wishlist",
+      "profile_enabled",
     ])
-    .where("id", "=", userId)
+    .where("users.id", "=", userId)
     .executeTakeFirst();
   return row
     ? {
@@ -81,6 +83,7 @@ async function getUserSettings(
         libraryTheme: row.library_theme as LibraryTheme,
         showProgressBars: row.show_progress_bars === 1,
         separateWishlist: row.separate_wishlist === 1,
+        publicProfile: row.profile_enabled === 1,
       }
     : null;
 }

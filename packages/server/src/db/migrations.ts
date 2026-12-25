@@ -1087,6 +1087,20 @@ const migrations: Migration[] = [
         await refuseDeletedUsers(db, table);
     },
   },
+  {
+    id: 33,
+    name: "public_profiles",
+    async up(db) {
+      // Off for feeds that exist already: their owners shared a secret URL,
+      // not a page anyone can find by username.
+      await db.schema
+        .alterTable("logbook_feed")
+        .addColumn("profile_enabled", "integer", (c) =>
+          c.notNull().defaultTo(0),
+        )
+        .execute();
+    },
+  },
 ];
 
 /**

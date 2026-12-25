@@ -15,6 +15,7 @@ export default [
     route("books/:id", "features/detail/BookDetail.tsx"),
     route("people/:id", "features/detail/PersonDetail.tsx"),
     route("logbook", "features/logbook/Logbook.tsx"),
+    route("u/:username", "features/profile/Profile.tsx"),
     route("calendar", "features/calendar/Calendar.tsx"),
     route("lists", "features/lists/Lists.tsx"),
     route("lists/:listId", "features/lists/ListView.tsx"),

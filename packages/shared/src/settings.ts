@@ -14,6 +14,9 @@ export interface UserPreferences {
 
 export interface UserSettings extends UserPreferences {
   username: string;
+  /** Whether the user's logbook is shown at `/u/<username>`. Changed through
+   *  the logbook feed's settings. */
+  publicProfile: boolean;
 }
 
 /** The signed-in account, as the auth endpoints report it. */
