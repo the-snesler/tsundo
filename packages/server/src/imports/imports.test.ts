@@ -754,6 +754,35 @@ describe("import queue", () => {
     );
   });
 
+  it("imports a scheduled slot that comes up while a preview holds the source", async () => {
+    const { db, service, started, release, connection } = await queue();
+    const manual = service.run("u1", "steam");
+    const preview = service.preview("u2", "trakt");
+    await vi.waitFor(async () =>
+      expect((await connection("u2")).previewing).toBe(true),
+    );
+    const tick = service.tick(new Date("2026-10-17T03:00:00Z"));
+    await vi.waitFor(() => expect(service.isPending("u1", "trakt")).toBe(true));
+    await release("u1:steam");
+    await release("u2:trakt");
+    await preview;
+    await release("u1:trakt");
+    await release("u2:trakt");
+    await Promise.all([manual, tick]);
+    await vi.waitFor(() =>
+      expect(service.isPending("u2", "trakt")).toBe(false),
+    );
+    expect(started).toEqual(["u1:steam", "u2:trakt", "u1:trakt", "u2:trakt"]);
+    expect((await connection("u2")).lastResult).toMatchObject({ added: 1 });
+    const row = await db
+      .selectFrom("import_connections")
+      .select("last_slot")
+      .where("user_id", "=", "u2")
+      .where("source", "=", "trakt")
+      .executeTakeFirstOrThrow();
+    expect(row.last_slot).toBe(Date.parse("2026-10-17T03:00:00Z") / 60_000);
+  });
+
   it("finishes the running import on shutdown and turns queued ones away", async () => {
     const { service, started, release, connection } = await queue();
     const running = service.run("u1", "trakt");
