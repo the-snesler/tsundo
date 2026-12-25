@@ -103,6 +103,7 @@ work at other addresses of the same server, such as its LAN IP.
    - **Authorization flow**: the implicit consent one, unless users should confirm
      each login.
    - **Client type**: Confidential. Copy the client ID and secret.
+   - **Grant types**, where shown: Authorization Code. Tsundo uses no other.
    - **Redirect URI**: strict,
      `https://tsundo.example.com/api/auth/oidc/callback` (your `PUBLIC_URL`
      followed by `/api/auth/oidc/callback`). For `pnpm dev`, that is
