@@ -22,7 +22,7 @@ const SERVER_URL =
   process.env.TSUNDO_SERVER_URL ??
   `http://localhost:${process.env.SERVER_PORT ?? process.env.PORT ?? 3001}`;
 const USERNAME = process.env.TSUNDO_USERNAME ?? "owner";
-const PASSWORD = process.env.TSUNDO_PASSWORD ?? "admin";
+const PASSWORD = process.env.TSUNDO_PASSWORD ?? "adminadmin";
 const OUT = new URL(
   "../packages/client/src/features/demo/demoCards.json",
   import.meta.url,
