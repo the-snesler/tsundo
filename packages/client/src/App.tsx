@@ -61,6 +61,21 @@ export default function App() {
       view.mode === mode && view.session === session ? view : { mode, session },
     );
 
+  /** Asks what the sign-in form should offer: this tab may have been open for
+   *  long, or started offline. */
+  const refreshAuthOptions = () =>
+    void getAuthStatus(null)
+      .then(({ setupRequired, registrationOpen }) => {
+        setSetupRequired(setupRequired);
+        setRegistrationOpen(registrationOpen);
+        setView((view) =>
+          view.mode === (setupRequired ? "login" : "setup")
+            ? { ...view, mode: setupRequired ? "setup" : "login" }
+            : view,
+        );
+      })
+      .catch(() => {});
+
   useEffect(() => {
     const monitor = createAuthSessionMonitor({
       currentSession,
@@ -105,6 +120,7 @@ export default function App() {
         mode={mode}
         registrationOpen={registrationOpen}
         onModeChange={show}
+        onSetupTaken={refreshAuthOptions}
         onRetry={() => {
           show("checking");
           void monitorRef.current?.check();
@@ -126,10 +142,7 @@ export default function App() {
       requestLogin={() => {
         monitorRef.current?.invalidate();
         show(setupRequired ? "setup" : "login");
-        // This tab may have been open for long, or started offline.
-        void getAuthStatus(null)
-          .then((status) => setRegistrationOpen(status.registrationOpen))
-          .catch(() => {});
+        refreshAuthOptions();
       }}
       onLogout={() => {
         // Hide private local state immediately, even if the network is offline.

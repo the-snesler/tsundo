@@ -1,5 +1,7 @@
 import type { AuthUser } from "@tsundo/shared";
 import {
+  abandonSignIns,
+  beginSignIn,
   currentSession,
   endSession,
   loseSession,
@@ -56,8 +58,8 @@ export async function setupAccount(
   username: string,
   password: string,
 ): Promise<void> {
-  await signIn(
-    await fetch("/api/auth/setup", jsonBody({ username, password })),
+  await signIn(() =>
+    fetch("/api/auth/setup", jsonBody({ username, password })),
   );
 }
 
@@ -65,8 +67,8 @@ export async function signUpAccount(
   username: string,
   password: string,
 ): Promise<void> {
-  await signIn(
-    await fetch("/api/auth/signup", jsonBody({ username, password })),
+  await signIn(() =>
+    fetch("/api/auth/signup", jsonBody({ username, password })),
   );
 }
 
@@ -74,12 +76,13 @@ export async function loginAccount(
   username: string,
   password: string,
 ): Promise<void> {
-  await signIn(
-    await fetch("/api/auth/login", jsonBody({ username, password })),
+  await signIn(() =>
+    fetch("/api/auth/login", jsonBody({ username, password })),
   );
 }
 
 export async function logout(): Promise<void> {
+  abandonSignIns();
   const session = currentSession();
   if (!session) return;
   const request = authFetch("/api/auth/logout", { method: "POST" }, session);
@@ -91,11 +94,8 @@ export async function changePassword(
   currentPassword: string,
   newPassword: string,
 ): Promise<void> {
-  await signIn(
-    await authFetch(
-      "/api/auth/password",
-      jsonBody({ currentPassword, newPassword }),
-    ),
+  await signIn(() =>
+    authFetch("/api/auth/password", jsonBody({ currentPassword, newPassword })),
   );
 }
 
@@ -103,16 +103,16 @@ export async function changeUsername(
   currentPassword: string,
   newUsername: string,
 ): Promise<void> {
-  await signIn(
-    await authFetch(
-      "/api/auth/username",
-      jsonBody({ currentPassword, newUsername }),
-    ),
+  await signIn(() =>
+    authFetch("/api/auth/username", jsonBody({ currentPassword, newUsername })),
   );
 }
 
-/** Starts the session a credential request answered with, or throws. */
-async function signIn(res: Response): Promise<void> {
+/** Starts the session a credential request answers with, unless it is no longer
+ *  wanted by then, or throws. */
+async function signIn(request: () => Promise<Response>): Promise<void> {
+  const stillWanted = beginSignIn();
+  const res = await request();
   if (!res.ok) {
     if (res.status === 429) {
       const retry = res.headers.get("Retry-After");
@@ -130,6 +130,15 @@ async function signIn(res: Response): Promise<void> {
     );
   }
   const { token, user } = (await res.json()) as TokenResponse;
+  if (!stillWanted()) {
+    // Nobody will use this session, so don't leave it open.
+    await authFetch(
+      "/api/auth/logout",
+      { method: "POST" },
+      { token, userId: user.id },
+    ).catch(() => {});
+    return;
+  }
   localStorage.setItem(USERNAME_KEY, user.username);
   startSession({ token, userId: user.id });
 }

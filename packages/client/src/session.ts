@@ -23,6 +23,8 @@ const STARTED_EVENT = "tsundo-session-started";
 const LOST_EVENT = "tsundo-auth-lost";
 
 let current: Session | null | undefined;
+/** Counts the deliberate changes of who is signed in; see {@link beginSignIn}. */
+let changes = 0;
 
 export function hasUserId(session: Session): session is UserSession {
   return session.userId !== null;
@@ -56,12 +58,36 @@ export function currentSession(): Session | null {
 
 /** Switches this tab to whatever session is stored now. */
 export function adoptStoredSession(): Session | null {
-  current = storedSession();
+  const stored = storedSession();
+  if (stored && stored.token !== current?.token) changes++;
+  current = stored;
   return current;
+}
+
+/**
+ * Call before a request that may answer with a new session. The returned check
+ * says whether that session is still wanted once the answer is in: not after
+ * the user logged out or left the form, nor once someone else signed in. A
+ * session merely lost doesn't count, because changing a password revokes the
+ * old token, which background requests can notice before the new one arrives.
+ */
+export function beginSignIn(): () => boolean {
+  const before = currentSession()?.token;
+  const at = changes;
+  return () => {
+    const stored = storedSession();
+    return changes === at && (!stored || stored.token === before);
+  };
+}
+
+/** The user no longer wants whatever sign-in is still being answered. */
+export function abandonSignIns(): void {
+  changes++;
 }
 
 /** Signs this tab in, and through storage events the others. */
 export function startSession(session: UserSession): void {
+  changes++;
   current = session;
   store(session);
   window.dispatchEvent(new Event(STARTED_EVENT));

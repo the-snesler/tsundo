@@ -43,6 +43,8 @@ export interface TsundoCollections {
 export type TsundoDatabase = RxDatabase<TsundoCollections>;
 
 const open = new Map<UserScope, Promise<TsundoDatabase>>();
+/** Settles once every database closed so far has let go of its name. */
+let closing: Promise<unknown> = Promise.resolve();
 
 /**
  * The database of a user, replicated to their account, or of the guest shelf,
@@ -59,13 +61,18 @@ export function getDatabase(scope: UserScope): Promise<TsundoDatabase> {
   if (existing) return existing;
 
   const others = [...open].filter(([other]) => other !== GUEST_SCOPE);
-  for (const [other] of others) open.delete(other);
-  const promise = (async () => {
-    for (const [, other] of others)
-      await other.then((db) => db.close()).catch(() => {});
-    return createDatabase(databaseName(scope));
-  })();
+  for (const [other, database] of others) {
+    open.delete(other);
+    const closed = database.then((db) => db.close()).catch(() => {});
+    closing = Promise.all([closing, closed]);
+  }
+  // Waits for earlier closes too: this very database may still be closing.
+  const promise = closing.then(() => createDatabase(databaseName(scope)));
   open.set(scope, promise);
+  // A failure must not stick: the next caller tries again.
+  promise.catch(() => {
+    if (open.get(scope) === promise) open.delete(scope);
+  });
   return promise;
 }
 

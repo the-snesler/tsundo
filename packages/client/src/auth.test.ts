@@ -8,9 +8,11 @@ import {
   signUpAccount,
 } from "./auth";
 import {
+  abandonSignIns,
   adoptStoredSession,
   currentSession,
   identifySession,
+  loseSession,
   onSessionLost,
   onSessionStarted,
   onStoredSessionChange,
@@ -245,5 +247,73 @@ describe("credential requests", () => {
     );
     await expect(signUpAccount("eve", "long-enough")).rejects.toThrow("Taken.");
     expect(currentSession()).toBeNull();
+  });
+
+  describe("answered late", () => {
+    const eve = { token: "eve-old", userId: "u1" };
+    const bob = { token: "bob-token", userId: "bob" };
+    /** A password change by Eve that the server has yet to answer. */
+    function changing() {
+      const pending = Promise.withResolvers<Response>();
+      const fetch = vi.fn(async (url: string) =>
+        url.endsWith("/password") ? pending.promise : new Response("{}"),
+      );
+      vi.stubGlobal("fetch", fetch);
+      startSession(eve);
+      const request = changePassword("long-enough", "longer-still");
+      return {
+        fetch,
+        answer: async () => {
+          pending.resolve(Response.json({ token: "eve-new", user }));
+          await request;
+        },
+      };
+    }
+
+    it.each([
+      ["the user logged out", () => logout(), null],
+      ["someone else signed in here", () => startSession(bob), bob],
+      ["someone else signed in in another tab", () => storeElsewhere(bob), bob],
+      [
+        "someone else's sign-in was adopted",
+        () => {
+          storeElsewhere(bob);
+          adoptStoredSession();
+        },
+        bob,
+      ],
+    ])("is discarded and revoked when %s", async (_when, act, expected) => {
+      const { fetch, answer } = changing();
+      await act();
+      await answer();
+      expect(adoptStoredSession()).toEqual(expected);
+      expect(fetch.mock.lastCall![0]).toBe("/api/auth/logout");
+      expect(sentToken(fetch, fetch.mock.calls.length - 1)).toBe(
+        "Bearer eve-new",
+      );
+    });
+
+    it("still signs in when only the revoked old token was rejected", async () => {
+      const { answer } = changing();
+      loseSession(eve.token);
+      adoptStoredSession();
+      await answer();
+      expect(currentSession()).toEqual({ token: "eve-new", userId: "u1" });
+    });
+
+    it("does not sign in once the form was left", async () => {
+      const pending = Promise.withResolvers<Response>();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) =>
+          url.endsWith("/login") ? pending.promise : new Response("{}"),
+        ),
+      );
+      const request = loginAccount("eve", "long-enough");
+      abandonSignIns();
+      pending.resolve(Response.json({ token: "late", user }));
+      await request;
+      expect(adoptStoredSession()).toBeNull();
+    });
   });
 });

@@ -4,7 +4,7 @@ import {
   USERNAME_RULE,
 } from "@tsundo/shared";
 import type React from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AuthMode } from "./App";
 import {
   AuthRequestError,
@@ -13,6 +13,7 @@ import {
   setupAccount,
   signUpAccount,
 } from "./auth";
+import { abandonSignIns } from "./session";
 
 /** What went wrong, for the person at the form. */
 function errorMessage(error: unknown): string {
@@ -28,6 +29,7 @@ export function AuthScreen({
   mode,
   registrationOpen,
   onModeChange,
+  onSetupTaken,
   onRetry,
   onCancel,
 }: {
@@ -35,6 +37,8 @@ export function AuthScreen({
   /** Whether to offer signing up. */
   registrationOpen: boolean;
   onModeChange: (mode: "login" | "signup") => void;
+  /** Someone else created the first account meanwhile. */
+  onSetupTaken: () => void;
   onRetry: () => void;
   onCancel: () => void;
 }) {
@@ -47,6 +51,9 @@ export function AuthScreen({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const incomplete = !username.trim() || !password || (creating && !confirm);
+
+  // Leaving the form, such as to go on as a guest, gives up on its request.
+  useEffect(() => abandonSignIns, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -69,6 +76,12 @@ export function AuthScreen({
       else await loginAccount(username, password);
     } catch (err) {
       setError(errorMessage(err));
+      if (
+        mode === "setup" &&
+        err instanceof AuthRequestError &&
+        err.status === 409
+      )
+        onSetupTaken();
     } finally {
       setBusy(false);
     }
