@@ -1101,6 +1101,25 @@ const migrations: Migration[] = [
         .execute();
     },
   },
+  {
+    id: 34,
+    name: "user_identities",
+    async up(db) {
+      // From single sign-on only. Neither unique nor verified, so it never
+      // decides whose account something is.
+      await db.schema.alterTable("users").addColumn("email", "text").execute();
+      await db.schema
+        .createTable("user_identities")
+        .addColumn("issuer", "text", (c) => c.notNull())
+        .addColumn("subject", "text", (c) => c.notNull())
+        .addColumn("user_id", "text", (c) => c.notNull())
+        .addColumn("created_at", "integer", (c) => c.notNull())
+        .addPrimaryKeyConstraint("user_identities_pk", ["issuer", "subject"])
+        .addUniqueConstraint("user_identities_user", ["user_id", "issuer"])
+        .execute();
+      await refuseDeletedUsers(db, "user_identities");
+    },
+  },
 ];
 
 /**
