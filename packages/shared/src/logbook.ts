@@ -141,10 +141,22 @@ export interface PublicLogbookResponse {
   entries: PublicLogbookEntry[];
 }
 
+/** How many entries a profile shows, newest first. */
+export const PROFILE_ENTRY_LIMIT = 200;
+
+/** `GET /api/public/profile/:username`, for a user whose profile is public. */
+export interface PublicProfileResponse {
+  /** As its owner spells it, whatever the case it was asked for in. */
+  username: string;
+  entries: PublicLogbookEntry[];
+}
+
 /** HTTP-only, like the calendar subscription: the token is never synced. */
 export interface LogbookFeedSettings {
   enabled: boolean;
   createdAt: number | null;
+  /** Whether `/u/<username>` shows the logbook. Never true without a feed. */
+  profileEnabled: boolean;
 }
 
 export interface CreatedLogbookFeed extends LogbookFeedSettings {

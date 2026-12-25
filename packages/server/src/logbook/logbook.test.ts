@@ -1,21 +1,37 @@
-import type { LibraryItem, PublicLogbookResponse } from "@tsundo/shared";
+import type {
+  LibraryItem,
+  LogbookFeedSettings,
+  PublicLogbookResponse,
+  PublicProfileResponse,
+} from "@tsundo/shared";
 import BetterSqlite3 from "better-sqlite3";
 import { Hono } from "hono";
 import { Kysely, SqliteDialect, sql } from "kysely";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { runMigrations } from "../db/migrations.js";
 import type { Database } from "../db/types.js";
 import { libraryItemDocToRow } from "../sync/row.js";
 import { sourceUrl } from "./feed.js";
+import type * as ProfileModule from "./profile.js";
 import type * as RoutesModule from "./routes.js";
 
 process.env.DATABASE_URL = "sqlite://:memory:";
 let routes: typeof RoutesModule;
+let profiles: typeof ProfileModule;
 let database: Kysely<Database>;
 let app: Hono;
 
 beforeAll(async () => {
   routes = await import("./routes.js");
+  profiles = await import("./profile.js");
 });
 beforeEach(async () => {
   database = new Kysely<Database>({
@@ -24,6 +40,7 @@ beforeEach(async () => {
   await runMigrations(database);
   app = new Hono();
   routes.registerLogbookFeedRoutes(app, database);
+  profiles.registerProfileRoutes(app, database);
   app.use("/api/*", async (c, next) => {
     if (c.req.header("authorization") !== "Bearer owner")
       return c.json({ error: "unauthorized" }, 401);
@@ -125,7 +142,11 @@ describe("public logbook feed settings", () => {
     const settings = await app.request("/api/settings/logbook-feed", {
       headers: owner,
     });
-    expect(await settings.json()).toEqual({ enabled: false, createdAt: null });
+    expect(await settings.json()).toEqual({
+      enabled: false,
+      createdAt: null,
+      profileEnabled: false,
+    });
     expect(
       (await app.request(`/api/public/logbook/${"a".repeat(64)}`)).status,
     ).toBe(404);
@@ -245,4 +266,138 @@ describe("public logbook feed", () => {
       expect((await app.request(`${path}?${query}`)).status).toBe(400);
     },
   );
+});
+
+describe("public profile", () => {
+  const settingsPath = "/api/settings/logbook-feed";
+  const addUser = (id: string, username: string) =>
+    database
+      .insertInto("users")
+      .values({
+        id,
+        username,
+        username_key: username.toLowerCase(),
+        password_hash: "SECRET",
+        is_admin: 1,
+        library_theme: "classic",
+        show_progress_bars: 0,
+        separate_wishlist: 0,
+        created_at: 1,
+        updated_at: 1,
+      })
+      .execute();
+  const setProfile = async (profileEnabled: unknown) =>
+    app.request(settingsPath, {
+      method: "PATCH",
+      headers: { ...owner, "content-type": "application/json" },
+      body: JSON.stringify({ profileEnabled }),
+    });
+  const profile = (name: string, query = "") =>
+    app.request(`/api/public/profile/${encodeURIComponent(name)}${query}`);
+  const settings = async () =>
+    (await (
+      await app.request(settingsPath, { headers: owner })
+    ).json()) as LogbookFeedSettings;
+
+  it("shows the owner's spelling and the feed's entries, nothing else", async () => {
+    await addUser("u1", "Sam");
+    await seed();
+    const feed = await enable();
+    const response = await profile("sAM");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      username: "Sam",
+      entries: await read(feed),
+    });
+    const early = (await (
+      await profile("sam", "?tz=America/New_York")
+    ).json()) as PublicProfileResponse;
+    expect(early.entries[1]).toMatchObject({ date: "2026-02-28" });
+  });
+
+  it("answers alike for no such user, no feed and a hidden profile", async () => {
+    await addUser("u1", "sam");
+    await addUser("u2", "no-feed");
+    await enable();
+    expect((await profile("sam")).status).toBe(200);
+    expect(await (await setProfile(false)).json()).toMatchObject({
+      enabled: true,
+      profileEnabled: false,
+    });
+    const answers = await Promise.all(
+      ["sam", "no-feed", "nobody"].map(async (name) => {
+        const response = await profile(name);
+        return [
+          response.status,
+          [...response.headers],
+          await response.text(),
+        ] as const;
+      }),
+    );
+    expect(answers[0][0]).toBe(404);
+    expect(answers[1]).toEqual(answers[0]);
+    expect(answers[2]).toEqual(answers[0]);
+    // A bad request does not tell them apart either.
+    expect((await profile("sam", "?tz=Mars")).status).toBe(400);
+    expect((await profile("nobody", "?tz=Mars")).status).toBe(400);
+  });
+
+  it("is on for a new feed, kept by a new URL and gone with the feed", async () => {
+    await addUser("u1", "sam");
+    expect((await setProfile(true)).status).toBe(409);
+    await enable();
+    expect(await settings()).toMatchObject({ profileEnabled: true });
+    expect((await setProfile("yes")).status).toBe(400);
+    await setProfile(false);
+    await enable();
+    expect(await settings()).toMatchObject({ profileEnabled: false });
+    expect((await profile("sam")).status).toBe(404);
+    await setProfile(true);
+    await enable();
+    expect((await profile("sam")).status).toBe(200);
+    await app.request(settingsPath, { method: "DELETE", headers: owner });
+    expect((await profile("sam")).status).toBe(404);
+  });
+
+  it.each(["J. Doe/é", "100%", "a?b#c", "C:\\x", "%2F", "...", "日本"])(
+    "finds the older username %s",
+    async (name) => {
+      await addUser("u1", name);
+      await enable();
+      const response = await profile(name);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ username: name });
+    },
+  );
+
+  it("reads a library at most once a minute, but checks access each time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await addUser("u1", "sam");
+      await enable();
+      const count = async () =>
+        ((await (await profile("sam")).json()) as PublicProfileResponse).entries
+          .length;
+      expect(await count()).toBe(0);
+      await seed();
+      expect(await count()).toBe(0);
+      vi.advanceTimersByTime(60_000);
+      expect(await count()).toBe(4);
+      await setProfile(false);
+      expect((await profile("sam")).status).toBe(404);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("limits requests per address, found or not", async () => {
+    await addUser("u1", "sam");
+    await enable();
+    for (let i = 0; i < 30; i++)
+      expect((await profile(i % 2 ? "sam" : "nobody")).status).not.toBe(429);
+    const limited = await profile("sam");
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBeTruthy();
+  });
 });

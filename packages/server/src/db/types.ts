@@ -258,11 +258,13 @@ export interface CalendarSubscriptionTable {
   created_at: number;
 }
 
-/** A user's public logbook feed token hash; no row means the feed is off. */
+/** A user's public logbook feed token hash; no row means the feed is off, and
+ *  the profile page with it. */
 export interface LogbookFeedTable {
   user_id: string;
   token_hash: string;
   created_at: number;
+  profile_enabled: number;
 }
 
 /** Server-only integration secrets; never part of library replication. */

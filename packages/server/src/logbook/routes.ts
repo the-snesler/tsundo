@@ -79,36 +79,60 @@ export function registerLogbookFeedSettingsRoutes(
   app.get("/api/settings/logbook-feed", async (c) => {
     const row = await database
       .selectFrom("logbook_feed")
-      .select("created_at")
+      .select(["created_at", "profile_enabled"])
       .where("user_id", "=", currentUserId(c))
       .executeTakeFirst();
     return c.json({
       enabled: !!row,
       createdAt: row?.created_at ?? null,
+      profileEnabled: row?.profile_enabled === 1,
     } satisfies LogbookFeedSettings);
   });
   app.post("/api/settings/logbook-feed", async (c) => {
     const token = randomBytes(32).toString("hex");
     const createdAt = Date.now();
-    await database
+    const row = await database
       .insertInto("logbook_feed")
       .values({
         user_id: currentUserId(c),
         token_hash: hash(token),
         created_at: createdAt,
+        profile_enabled: 1,
       })
+      // A replacement URL leaves the profile as its owner set it.
       .onConflict((oc) =>
         oc
           .column("user_id")
           .doUpdateSet({ token_hash: hash(token), created_at: createdAt }),
       )
-      .execute();
+      .returning("profile_enabled")
+      .executeTakeFirstOrThrow();
     c.header("Cache-Control", "no-store");
     return c.json({
       enabled: true,
       createdAt,
+      profileEnabled: row.profile_enabled === 1,
       path: `${PUBLIC_API_PREFIX}logbook/${token}`,
     } satisfies CreatedLogbookFeed);
+  });
+  app.patch("/api/settings/logbook-feed", async (c) => {
+    const body = await c.req
+      .json<{ profileEnabled?: unknown } | null>()
+      .catch(() => null);
+    if (typeof body?.profileEnabled !== "boolean")
+      return c.json({ error: "profileEnabled must be a boolean" }, 400);
+    const row = await database
+      .updateTable("logbook_feed")
+      .set({ profile_enabled: body.profileEnabled ? 1 : 0 })
+      .where("user_id", "=", currentUserId(c))
+      .returning("created_at")
+      .executeTakeFirst();
+    if (!row) return c.json({ error: "Create a logbook feed first." }, 409);
+    return c.json({
+      enabled: true,
+      createdAt: row.created_at,
+      profileEnabled: body.profileEnabled,
+    } satisfies LogbookFeedSettings);
   });
   app.delete("/api/settings/logbook-feed", async (c) => {
     await database
@@ -118,6 +142,7 @@ export function registerLogbookFeedSettingsRoutes(
     return c.json({
       enabled: false,
       createdAt: null,
+      profileEnabled: false,
     } satisfies LogbookFeedSettings);
   });
 }
