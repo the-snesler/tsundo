@@ -15,7 +15,7 @@
  *                              set alongside SERVER_PORT to run several dev
  *                              stacks — e.g. one per agent — in parallel)
  *          TSUNDO_USERNAME    default "owner" (matches the migration default)
- *          TSUNDO_PASSWORD    default "admin" (matches the dev convention)
+ *          TSUNDO_PASSWORD    default "adminadmin" (as scripts/seed.mjs)
  */
 
 import { chromium } from "playwright";
@@ -24,7 +24,7 @@ const CLIENT_URL =
   process.env.TSUNDO_CLIENT_URL ??
   `http://localhost:${process.env.CLIENT_PORT ?? 5173}`;
 const USERNAME = process.env.TSUNDO_USERNAME ?? "owner";
-const PASSWORD = process.env.TSUNDO_PASSWORD ?? "admin";
+const PASSWORD = process.env.TSUNDO_PASSWORD ?? "adminadmin";
 const OUTPUT_PATH = process.argv[2] ?? "scripts/screenshot.png";
 const ROUTE = process.argv[3] ?? null;
 // After navigating to a non-home route, how long to let RxDB, card caches and
@@ -73,7 +73,9 @@ async function login(page) {
   // `isVisible()` checks the DOM once and does not actually wait despite
   // accepting a `timeout` option, so use `waitFor` (a real actionability
   // wait) wherever "is this here yet" matters.
-  const passwordInput = page.locator('input[type="password"]');
+  // Setting up the first account also asks to confirm the password.
+  const passwordInputs = page.locator('input[type="password"]');
+  const passwordInput = passwordInputs.first();
   // Logged-out visitors land on the public catalog; the account screen only
   // opens from the sidebar's "Sign in" button.
   const signIn = page.getByRole("button", { name: "Sign in", exact: true });
@@ -90,19 +92,19 @@ async function login(page) {
   if (!sawPasswordInput) return;
 
   await page.locator('input[autocomplete="username"]').fill(USERNAME);
-  await passwordInput.fill(PASSWORD);
+  for (const input of await passwordInputs.all()) await input.fill(PASSWORD);
   await page.locator('button[type="submit"]').click();
 
   // Login error means setup is done and the password is something else.
   const loginFailed = await page
-    .getByText(/incorrect password|could not create account/i)
+    .getByRole("alert")
     .waitFor({ state: "visible", timeout: 3000 })
     .then(() => true)
     .catch(() => false);
   if (loginFailed) {
     throw new Error(
       `Login failed as "${USERNAME}". Set TSUNDO_USERNAME and TSUNDO_PASSWORD ` +
-        "to match the owner credentials, or run scripts/seed.mjs first to claim them.",
+        "to match the account, or run scripts/seed.mjs first to claim them.",
     );
   }
 }

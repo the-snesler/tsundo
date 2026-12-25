@@ -23,6 +23,11 @@ Visitors can search and view catalog pages without logging in. Your library,
 calendar, recommendations, settings, and sync remain private. Login attempts
 and anonymous catalog requests are rate limited.
 
+The first visitor sets up the first account. To let friends create their own,
+each with a separate library, set `REGISTRATION=open`; see
+[accounts](./docs/integrations.md#accounts), which also covers resetting
+passwords and deleting accounts.
+
 Settings includes private iCal subscriptions, Apprise release reminders, and
 manual or scheduled imports from Trakt, BookOrbit, and Steam. See
 [integrations and deployment settings](./docs/integrations.md) for configuration,

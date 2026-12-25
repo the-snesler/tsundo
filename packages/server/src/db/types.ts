@@ -237,6 +237,13 @@ export interface AuthSessionsTable {
   revoked_at: number | null;
 }
 
+/** Ids of deleted accounts. Triggers refuse new rows for them in every table
+ *  with a user_id, so work still in flight cannot leave any behind. */
+export interface DeletedUsersTable {
+  id: string;
+  deleted_at: number;
+}
+
 /** Versioned migration bookkeeping — one row per applied migration. */
 export interface MigrationsTable {
   id: number;
@@ -294,6 +301,7 @@ export interface Database {
   book_metadata: BookMetadataTable;
   users: UsersTable;
   auth_sessions: AuthSessionsTable;
+  deleted_users: DeletedUsersTable;
   migrations: MigrationsTable;
   calendar_subscription: CalendarSubscriptionTable;
   logbook_feed: LogbookFeedTable;

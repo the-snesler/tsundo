@@ -1,116 +1,133 @@
 import { useEffect, useRef, useState } from "react";
-import type { OwnerSettings } from "@tsundo/shared";
+import type { UserSettings } from "@tsundo/shared";
 import { Link, Navigate, Outlet, useLocation } from "react-router";
-import {
-  clearAuthToken,
-  getAuthStatus,
-  getAuthToken,
-  logout,
-  onAuthLost,
-  onAuthTokenStorageChange,
-  onAuthTokenUpdated,
-} from "./auth";
-import { createAuthSessionMonitor } from "./authSession";
+import { getAuthStatus, logout } from "./auth";
+import { createAuthSessionMonitor, type AuthSessionState } from "./authSession";
 import { AuthScreen } from "./AuthScreen";
 import { getDatabase, type TsundoDatabase } from "./db/database";
 import { startReplication, stopReplication } from "./db/replication";
 import IconMenu2 from "~icons/tabler/menu-2";
 import { Sidebar } from "./features/layout/Sidebar";
-import { getSettings } from "./settings";
+import {
+  adoptStoredSession,
+  currentSession,
+  endSession,
+  hasUserId,
+  identifySession,
+  onSessionLost,
+  onSessionStarted,
+  onStoredSessionChange,
+  type Session,
+} from "./session";
+import {
+  cachedSettings,
+  cacheSettings,
+  getSettings,
+  GUEST_SETTINGS,
+} from "./settings";
+import { FIRST_USER_ID, GUEST_SCOPE, type UserScope } from "./userScope";
 
-export type AuthMode =
-  "checking" | "setup" | "login" | "app" | "guest" | "unreachable";
+export type AuthMode = AuthSessionState["mode"] | "login" | "signup";
 export type AppOutletContext = {
   db: TsundoDatabase;
-  settings: OwnerSettings;
-  setSettings: (settings: OwnerSettings) => void;
+  /** Whose data is shown; per-user browser storage is filed under it. */
+  scope: UserScope;
+  settings: UserSettings;
+  setSettings: (settings: UserSettings) => void;
   authenticated: boolean;
   requestLogin: () => void;
 };
 
-const GUEST_SETTINGS: OwnerSettings = {
-  username: "Visitor",
-  libraryTheme: "classic",
-  showProgressBars: false,
-  separateWishlist: false,
-};
-const SETTINGS_CACHE_KEY = "tsundo.cachedSettings";
-
-function cachedSettings(): OwnerSettings | null {
-  try {
-    const cached = localStorage.getItem(SETTINGS_CACHE_KEY);
-    // Spread over the defaults so a cache written before a preference
-    // existed still yields a complete settings object.
-    return cached
-      ? { ...GUEST_SETTINGS, ...(JSON.parse(cached) as Partial<OwnerSettings>) }
-      : null;
-  } catch {
-    return null;
-  }
+/** `session` is set exactly when `mode` is "app". */
+interface AuthView {
+  mode: AuthMode;
+  session: Session | null;
 }
 
 export default function App() {
-  const [authMode, setAuthMode] = useState<AuthMode>(() =>
-    getAuthToken() ? "app" : "checking",
-  );
+  const [{ mode, session }, setView] = useState<AuthView>(() => {
+    const session = currentSession();
+    return session && hasUserId(session)
+      ? { mode: "app", session }
+      : { mode: "checking", session: null };
+  });
   const [setupRequired, setSetupRequired] = useState(false);
-  const session = useRef<ReturnType<typeof createAuthSessionMonitor> | null>(
+  const [registrationOpen, setRegistrationOpen] = useState(false);
+  const monitorRef = useRef<ReturnType<typeof createAuthSessionMonitor> | null>(
     null,
   );
+  const show = (mode: AuthMode, session: Session | null = null) =>
+    setView((view) =>
+      view.mode === mode && view.session === session ? view : { mode, session },
+    );
+
+  /** Asks what the sign-in form should offer: this tab may have been open for
+   *  long, or started offline. */
+  const refreshAuthOptions = () =>
+    void getAuthStatus(null)
+      .then(({ setupRequired, registrationOpen }) => {
+        setSetupRequired(setupRequired);
+        setRegistrationOpen(registrationOpen);
+        setView((view) =>
+          view.mode === (setupRequired ? "login" : "setup")
+            ? { ...view, mode: setupRequired ? "setup" : "login" }
+            : view,
+        );
+      })
+      .catch(() => {});
 
   useEffect(() => {
     const monitor = createAuthSessionMonitor({
-      readToken: getAuthToken,
+      currentSession,
+      adoptStoredSession,
+      identifySession,
+      endSession,
       readStatus: getAuthStatus,
-      clearToken: clearAuthToken,
       stopSync: stopReplication,
-      onState: ({ mode, setupRequired }) => {
-        if (setupRequired !== undefined) setSetupRequired(setupRequired);
-        setAuthMode(mode);
+      onState: (state) => {
+        if (state.setupRequired !== undefined)
+          setSetupRequired(state.setupRequired);
+        if (state.registrationOpen !== undefined)
+          setRegistrationOpen(state.registrationOpen);
+        show(state.mode, state.mode === "app" ? state.session : null);
       },
     });
-    session.current = monitor;
+    monitorRef.current = monitor;
     void monitor.check({ allowOffline: true });
-    const removeStorageListener = onAuthTokenStorageChange(() => {
-      void monitor.storageChanged();
-    });
-    const removeTokenListener = onAuthTokenUpdated(() => {
-      // These tokens come from a successful same-tab credential request.
-      // Keep the current owner view while checking its replacement token.
-      void monitor.check({ allowOffline: true });
-    });
-    const removeListener = onAuthLost(() => {
-      monitor.invalidate();
-      clearAuthToken();
-      stopReplication();
-      setAuthMode("guest");
-    });
+    const removeListeners = [
+      onStoredSessionChange(() => void monitor.storageChanged()),
+      onSessionLost(() => void monitor.storageChanged()),
+      // Straight from a successful sign-in or credential change in this tab,
+      // so there is nothing to check.
+      onSessionStarted(() => {
+        monitor.invalidate();
+        setSetupRequired(false);
+        show("app", currentSession());
+      }),
+    ];
     return () => {
       monitor.dispose();
-      session.current = null;
-      removeStorageListener();
-      removeTokenListener();
-      removeListener();
+      monitorRef.current = null;
+      for (const remove of removeListeners) remove();
     };
   }, []);
 
-  if (authMode !== "app" && authMode !== "guest") {
+  if (mode !== "app" && mode !== "guest") {
     return (
       <AuthScreen
-        mode={authMode}
+        // A fresh form per mode, so no password carries over.
+        key={mode}
+        mode={mode}
+        registrationOpen={registrationOpen}
+        onModeChange={show}
+        onSetupTaken={refreshAuthOptions}
         onRetry={() => {
-          setAuthMode("checking");
-          void session.current?.check();
+          show("checking");
+          void monitorRef.current?.check();
         }}
         onCancel={() => {
-          session.current?.invalidate();
-          setAuthMode("guest");
-        }}
-        onAuthenticated={() => {
-          session.current?.invalidate();
-          stopReplication();
-          setSetupRequired(false);
-          setAuthMode("app");
+          monitorRef.current?.invalidate();
+          show("guest");
         }}
       />
     );
@@ -118,35 +135,44 @@ export default function App() {
 
   return (
     <BrowsingApp
-      key={authMode}
-      authenticated={authMode === "app"}
+      // Everything below belongs to one user: another one starts afresh, and
+      // so does a session whose user has just become known.
+      key={session ? (session.userId ?? "unknown user") : GUEST_SCOPE}
+      session={session}
       requestLogin={() => {
-        session.current?.invalidate();
-        setAuthMode(setupRequired ? "setup" : "login");
+        monitorRef.current?.invalidate();
+        show(setupRequired ? "setup" : "login");
+        refreshAuthOptions();
       }}
       onLogout={() => {
         // Hide private local state immediately, even if the network is offline.
-        session.current?.invalidate();
+        monitorRef.current?.invalidate();
         stopReplication();
         void logout();
-        clearAuthToken();
-        setAuthMode("guest");
+        show("guest");
       }}
     />
   );
 }
 
 function BrowsingApp({
-  authenticated,
+  session,
   requestLogin,
   onLogout,
 }: {
-  authenticated: boolean;
+  /** Null for guests. */
+  session: Session | null;
   requestLogin: () => void;
   onLogout: () => void;
 }) {
+  const authenticated = session !== null;
+  // A session of unknown user (upgraded while offline) is most likely the first
+  // account's. Its library is shown, but not synced until that is certain.
+  const scope = session ? (session.userId ?? FIRST_USER_ID) : GUEST_SCOPE;
+  // The parent remounts on a user change, so these outlive a mere new token.
+  const initialSession = useRef(session);
   const [db, setDb] = useState<TsundoDatabase | null>(null);
-  const [settings, setSettings] = useState<OwnerSettings | null>(
+  const [settings, setSettings] = useState<UserSettings | null>(
     authenticated ? null : GUEST_SETTINGS,
   );
   const [loadError, setLoadError] = useState(false);
@@ -155,40 +181,41 @@ function BrowsingApp({
 
   useEffect(() => {
     let active = true;
+    async function loadSettings(): Promise<UserSettings> {
+      const session = initialSession.current;
+      if (!session) return GUEST_SETTINGS;
+      const cached = cachedSettings(scope);
+      if (!hasUserId(session)) return cached ?? GUEST_SETTINGS;
+      try {
+        const settings = await getSettings(session);
+        cacheSettings(scope, settings);
+        return settings;
+      } catch (error) {
+        if (!cached) throw error;
+        return cached;
+      }
+    }
     async function load() {
-      const database = await getDatabase(authenticated ? "owner" : "guest");
-      let ownerSettings = GUEST_SETTINGS;
-      if (authenticated) {
-        try {
-          ownerSettings = await getSettings();
-          localStorage.setItem(
-            SETTINGS_CACHE_KEY,
-            JSON.stringify(ownerSettings),
-          );
-        } catch (error) {
-          const cached = cachedSettings();
-          if (!getAuthToken() || !cached) throw error;
-          ownerSettings = cached;
-        }
-      }
+      const database = await getDatabase(scope);
       if (!active) return;
-      if (authenticated) {
-        startReplication({
-          collection: database.library_items,
-          name: "library_items",
-        });
-      }
+      const loaded = await loadSettings();
+      if (!active) return;
       setDb(database);
-      setSettings(ownerSettings);
+      setSettings(loaded);
     }
     void load().catch(() => {
       if (active) setLoadError(true);
     });
     return () => {
       active = false;
-      stopReplication();
     };
-  }, [authenticated]);
+  }, [scope]);
+
+  // Restarts with a new token, such as after a password change.
+  useEffect(() => {
+    if (db && session && hasUserId(session))
+      return startReplication(db, session);
+  }, [db, session]);
 
   useEffect(() => {
     setNavOpen(false);
@@ -210,7 +237,7 @@ function BrowsingApp({
   }
 
   // Guests get every screen against their local-only shelf, except the
-  // owner's server-side settings and integrations.
+  // account's server-side settings and integrations.
   if (!authenticated && /^\/settings\/?$/.test(location.pathname))
     return <Navigate to="/" replace />;
 
@@ -245,6 +272,7 @@ function BrowsingApp({
           context={
             {
               db,
+              scope,
               settings,
               setSettings,
               authenticated,

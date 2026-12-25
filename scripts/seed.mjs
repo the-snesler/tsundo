@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Bootstraps a freshly-cloned Tsundo instance for local dev: claims the
- * owner password (so the app isn't stuck behind the setup wall) and adds a
+ * first account (so the app isn't stuck behind the setup wall) and adds a
  * handful of real games, movies, TV shows, and books to the library, so a
  * new worktree isn't a blank slate.
  *
@@ -22,14 +22,16 @@
  *                              set alongside CLIENT_PORT to run several dev
  *                              stacks — e.g. one per agent — in parallel)
  *          TSUNDO_USERNAME    default "owner" (matches the migration default)
- *          TSUNDO_PASSWORD    default "admin" (matches the dev convention)
+ *          TSUNDO_PASSWORD    default "adminadmin" (the dev convention;
+ *                              "admin" on stacks seeded before passwords
+ *                              needed 8 characters)
  */
 
 const SERVER_URL =
   process.env.TSUNDO_SERVER_URL ??
   `http://localhost:${process.env.SERVER_PORT ?? process.env.PORT ?? 3001}`;
 const USERNAME = process.env.TSUNDO_USERNAME ?? "owner";
-const PASSWORD = process.env.TSUNDO_PASSWORD ?? "admin";
+const PASSWORD = process.env.TSUNDO_PASSWORD ?? "adminadmin";
 
 // mediaType+query: what to search for. status/progressFormat/progressValue:
 // seeded library item state. excitement: planned-item level 1–4 (unset when
@@ -168,7 +170,7 @@ const SEARCH_BY_MEDIA = {
 };
 
 async function main() {
-  const token = await claimToken();
+  const { token, user } = await claimSession();
 
   const now = Date.now();
   let order = 0;
@@ -214,15 +216,15 @@ async function main() {
     );
   }
 
-  const result = await push("library_items", items, token);
+  const result = await push("library_items", items, token, user.id);
   console.log(
     `Library items: ${result.written} written, ${result.skipped} already present.`,
   );
   console.log(`Log in as ${USERNAME} with password: ${PASSWORD}`);
 }
 
-/** Claims the owner password on first run, or logs in on subsequent runs. */
-async function claimToken() {
+/** Claims the first account on first run, or logs in on subsequent runs. */
+async function claimSession() {
   const status = await getJson("/api/auth/status");
   const path = status.setupRequired ? "/api/auth/setup" : "/api/auth/login";
   const res = await fetch(`${SERVER_URL}${path}`, {
@@ -234,11 +236,11 @@ async function claimToken() {
     const detail = await res.text().catch(() => "");
     const hint = status.setupRequired
       ? `Setup failed (${res.status}): ${detail}`
-      : `Login failed (${res.status}) — the owner credentials don't match ${USERNAME}/${PASSWORD}. ` +
+      : `Login failed (${res.status}) — the credentials are not ${USERNAME}/${PASSWORD}. ` +
         `Set TSUNDO_USERNAME and TSUNDO_PASSWORD to match them, or wipe packages/server/data to start over. ${detail}`;
     throw new Error(hint);
   }
-  return (await res.json()).token;
+  return res.json();
 }
 
 /** Looks up the top search hit's source id via the server's own search routes. */
@@ -259,19 +261,22 @@ async function searchMatch(mediaType, query, token) {
 }
 
 /** Pushes docs through the same sync/push endpoint the client uses. */
-async function push(collection, docs, token) {
+async function push(collection, docs, token, userId) {
   const rows = docs.map((doc) => ({
     newDocumentState: doc,
     assumedMasterState: null,
   }));
-  const res = await fetch(`${SERVER_URL}/api/sync/${collection}/push`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${token}`,
+  const res = await fetch(
+    `${SERVER_URL}/api/sync/${collection}/push?user=${userId}`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(rows),
     },
-    body: JSON.stringify(rows),
-  });
+  );
   if (!res.ok) {
     throw new Error(
       `Push to ${collection} failed (${res.status}): ${await res.text()}`,

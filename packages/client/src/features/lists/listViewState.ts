@@ -1,5 +1,6 @@
 import type { MediaType } from "@tsundo/shared";
 import { MEDIA_TYPES } from "@tsundo/shared";
+import { scopedKey, type UserScope } from "../../userScope";
 import type { LibrarySort, SortDirection } from "../library/librarySorting";
 import { NATURAL_DIRECTION } from "../library/librarySorting";
 import type { AutoList, ListGrouping } from "./automaticLists";
@@ -90,16 +91,17 @@ export function resolveListViewState(
   };
 }
 
-function storageKey(list: AutoList): string {
-  return `tsundo:list-view:${list.id}`;
+function storageKey(scope: UserScope, list: AutoList): string {
+  return scopedKey(scope, `list-view:${list.id}`);
 }
 
 export function readStoredViewState(
+  scope: UserScope,
   list: AutoList,
 ): Partial<Record<keyof ListViewState, unknown>> | null {
   try {
     const value: unknown = JSON.parse(
-      localStorage.getItem(storageKey(list)) ?? "null",
+      localStorage.getItem(storageKey(scope, list)) ?? "null",
     );
     return value && typeof value === "object" ? value : null;
   } catch {
@@ -107,9 +109,13 @@ export function readStoredViewState(
   }
 }
 
-export function storeViewState(list: AutoList, state: ListViewState): void {
+export function storeViewState(
+  scope: UserScope,
+  list: AutoList,
+  state: ListViewState,
+): void {
   try {
-    localStorage.setItem(storageKey(list), JSON.stringify(state));
+    localStorage.setItem(storageKey(scope, list), JSON.stringify(state));
   } catch {
     // Storage full or blocked: the URL still carries the state.
   }

@@ -3,6 +3,7 @@ import { Kysely, SqliteDialect, type Dialect } from "kysely";
 import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runMigrations } from "./migrations.js";
+import { sqlitePath } from "./path.js";
 import { initSequence } from "./sequence.js";
 import type { Database } from "./types.js";
 
@@ -20,20 +21,12 @@ function createDialect(): Dialect {
     );
   }
 
-  const path = resolveSqlitePath(url);
+  const path = sqlitePath();
   mkdirSync(dirname(path), { recursive: true });
   if (!url) adoptLegacyDatabase(path);
   const sqlite = new BetterSqlite3(path);
   sqlite.pragma("journal_mode = WAL");
   return new SqliteDialect({ database: sqlite });
-}
-
-function resolveSqlitePath(url?: string): string {
-  if (url && url.startsWith("sqlite://")) {
-    return url.slice("sqlite://".length);
-  }
-  const dataDir = process.env.DATA_DIR ?? "./data";
-  return join(dataDir, "tsundo.sqlite");
 }
 
 /**

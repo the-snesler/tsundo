@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router";
 import IconChevronRight from "~icons/tabler/chevron-right";
 import type { AppOutletContext } from "../../App";
+import { scopedKey, type UserScope } from "../../userScope";
 import { GuestEmptyShelf, GuestShelfNotice } from "../demo/GuestShelf";
 import { groupListId } from "../lists/automaticLists";
 import { listHref } from "../lists/listHref";
@@ -48,20 +49,20 @@ const SECTION_LABELS: Record<ShelfSection, string> = {
   unreleased: "Unreleased",
 };
 
-const PLANNED_SORT_KEY = "tsundo:planned-sort";
-const PLANNED_ORDER_KEY = "tsundo:planned-order";
+const plannedSortKey = (scope: UserScope) => scopedKey(scope, "planned-sort");
+const plannedOrderKey = (scope: UserScope) => scopedKey(scope, "planned-order");
 
-function storedPlannedSort(): PlannedSort {
-  const value = localStorage.getItem(PLANNED_SORT_KEY);
+function storedPlannedSort(scope: UserScope): PlannedSort {
+  const value = localStorage.getItem(plannedSortKey(scope));
   return PLANNED_SORT_OPTIONS.some(([sort]) => sort === value)
     ? (value as PlannedSort)
     : "recent";
 }
 
-function storedManualOrder(): string[] {
+function storedManualOrder(scope: UserScope): string[] {
   try {
     const value: unknown = JSON.parse(
-      localStorage.getItem(PLANNED_ORDER_KEY) ?? "[]",
+      localStorage.getItem(plannedOrderKey(scope)) ?? "[]",
     );
     return Array.isArray(value) && value.every((id) => typeof id === "string")
       ? value
@@ -76,11 +77,16 @@ function sameOrder(a: readonly string[], b: readonly string[]): boolean {
 }
 
 export default function Library() {
-  const { db, settings, authenticated } = useOutletContext<AppOutletContext>();
+  const { db, scope, settings, authenticated } =
+    useOutletContext<AppOutletContext>();
   const { items, cards, tvCatalogs } = useLibraryData(db);
   const today = useToday();
-  const [plannedSort, setPlannedSort] = useState(storedPlannedSort);
-  const [manualOrder, setManualOrder] = useState(storedManualOrder);
+  const [plannedSort, setPlannedSort] = useState(() =>
+    storedPlannedSort(scope),
+  );
+  const [manualOrder, setManualOrder] = useState(() =>
+    storedManualOrder(scope),
+  );
   const draggedId = useRef<string | null>(null);
 
   const inProgressOrder = useRef<{ membership: string; ids: string[] }>({
@@ -141,12 +147,12 @@ export default function Library() {
   }, [plannedItems]);
 
   useEffect(() => {
-    localStorage.setItem(PLANNED_SORT_KEY, plannedSort);
-  }, [plannedSort]);
+    localStorage.setItem(plannedSortKey(scope), plannedSort);
+  }, [scope, plannedSort]);
 
   useEffect(() => {
-    localStorage.setItem(PLANNED_ORDER_KEY, JSON.stringify(manualOrder));
-  }, [manualOrder]);
+    localStorage.setItem(plannedOrderKey(scope), JSON.stringify(manualOrder));
+  }, [scope, manualOrder]);
 
   const grouped = useMemo(() => {
     const map = new Map<ShelfSection, RxDocument<LibraryItem>[]>();

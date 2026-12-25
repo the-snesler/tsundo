@@ -2,7 +2,7 @@ import type {
   ItemStatus,
   LibraryItem,
   MediaType,
-  OwnerSettings,
+  UserSettings,
 } from "@tsundo/shared";
 import { ITEM_STATUSES, MEDIA_TYPES, STATUS_META_GROUP } from "@tsundo/shared";
 import type { RxDocument } from "rxdb";
@@ -91,18 +91,18 @@ interface Section {
 }
 
 function ListPage({ list }: { list: AutoList }) {
-  const { db, settings } = useOutletContext<AppOutletContext>();
+  const { db, scope, settings } = useOutletContext<AppOutletContext>();
   const { items, cards } = useLibraryData(db);
   const ctx = useListContext(cards);
   const [searchParams, setSearchParams] = useSearchParams();
   const type = parseMediaType(searchParams.get("type"));
-  const [stored] = useState(() => readStoredViewState(list));
+  const [stored] = useState(() => readStoredViewState(scope, list));
   const state = resolveListViewState(searchParams, stored, list);
 
   function update(patch: Partial<ListViewState>) {
     const next: ListViewState = { ...state, ...patch };
     if (patch.sort && !patch.dir) next.dir = NATURAL_DIRECTION[patch.sort];
-    storeViewState(list, next);
+    storeViewState(scope, list, next);
     setSearchParams(
       (params) => {
         const out = new URLSearchParams(params);
@@ -484,7 +484,7 @@ function ListBody({
   cards: Map<string, CardMeta>;
   view: ListViewMode;
   sort: LibrarySort;
-  settings: OwnerSettings;
+  settings: UserSettings;
   onLogOpenChange: (itemId: string, open: boolean) => void;
 }) {
   const [limit, setLimit] = useState(CHUNK);

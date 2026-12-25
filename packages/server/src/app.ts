@@ -2,7 +2,12 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { currentUserId } from "./auth/context.js";
-import { createAuthMiddleware, registerAuthRoutes } from "./auth/index.js";
+import {
+  createAuthMiddleware,
+  isSessionActive,
+  parseRegistration,
+  registerAuthRoutes,
+} from "./auth/index.js";
 import { registerBooksRoutes } from "./books/routes.js";
 import { registerGamesRoutes } from "./games/routes.js";
 import { registerMoviesRoutes } from "./movies/routes.js";
@@ -32,6 +37,8 @@ import { db } from "./db/index.js";
 
 // Relative to cwd; the Docker runtime sets WORKDIR /app and STATIC_DIR=./public.
 const STATIC_DIR = process.env.STATIC_DIR;
+/** Also how soon a stream notices, when idle, that its session has ended. */
+const SSE_PING_MS = 15_000;
 const BACKGROUND_SVG_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
 /**
@@ -47,7 +54,10 @@ export function createApp(importService = new ImportService(db)): Hono {
 
   app.get("/health", (c) => c.json({ status: "ok" }));
 
-  registerAuthRoutes(app, undefined, { trustProxy });
+  registerAuthRoutes(app, undefined, {
+    trustProxy,
+    registrationOpen: parseRegistration(process.env.REGISTRATION),
+  });
   registerImageRoutes(app);
   registerCalendarFeedRoutes(app);
   registerLogbookFeedRoutes(app);
@@ -98,6 +108,21 @@ function registerSyncRoutes<TDoc extends ReplicatedDoc>(
 ): void {
   const base = `/api/sync/${coll.name}`;
 
+  // Each user's documents live in a browser database of their own, and item ids
+  // repeat across users, so syncing one user's database with another's session
+  // would mix two libraries without a single conflict. The client therefore
+  // says whose database it is syncing, and nothing is read or written unless
+  // that is who the session belongs to. This also stops a tab still running a
+  // client from before there were several users.
+  app.use(`${base}/*`, async (c, next) => {
+    const claimed = c.req.query("user");
+    if (!claimed)
+      return c.json({ error: "Reload Tsundo to continue syncing." }, 400);
+    if (claimed !== currentUserId(c))
+      return c.json({ error: "This session belongs to another user." }, 409);
+    return next();
+  });
+
   // Pull: client sends its checkpoint, gets back changed docs + a new checkpoint.
   app.post(`${base}/pull`, async (c) => {
     const body = await c.req.json<{
@@ -121,19 +146,37 @@ function registerSyncRoutes<TDoc extends ReplicatedDoc>(
   // Stream: SSE feed of the user's changes, so their second instance updates live.
   app.get(`${base}/stream`, (c) => {
     const userId = currentUserId(c);
+    const sessionId = c.get("sessionId")!;
     return streamSSE(c, async (stream) => {
-      let closed = false;
-      const unsub = onChange(coll.name, userId, (event) => {
-        void stream.writeSSE({ data: JSON.stringify(event) }).catch(() => {});
-      });
-      stream.onAbort(() => {
-        closed = true;
+      const ended = Promise.withResolvers<void>();
+      let open = true;
+      const end = () => {
+        open = false;
         unsub();
+        ended.resolve();
+      };
+      // One write at a time, each after checking that the session still holds,
+      // so nothing written after it was revoked reaches it.
+      let writes = Promise.resolve();
+      const send = (message: { event?: string; data: string }) => {
+        writes = writes
+          .then(async () => {
+            if (!open) return;
+            if (await isSessionActive(sessionId))
+              await stream.writeSSE(message);
+            else end();
+          })
+          .catch(end);
+        return writes;
+      };
+      const unsub = onChange(coll.name, userId, (event) => {
+        void send({ data: JSON.stringify(event) });
       });
-      // Keep the connection alive through proxies with a periodic comment ping.
-      while (!closed) {
-        await stream.writeSSE({ event: "ping", data: String(Date.now()) });
-        await stream.sleep(15000);
+      stream.onAbort(end);
+      // Keep the connection alive through proxies with a periodic ping.
+      while (open) {
+        await send({ event: "ping", data: String(Date.now()) });
+        await Promise.race([stream.sleep(SSE_PING_MS), ended.promise]);
       }
     });
   });

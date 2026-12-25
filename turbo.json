@@ -14,7 +14,8 @@
     "GOODREADS_APPSYNC_KEY",
     "GOODREADS_USER_AGENT",
     "CORS_ORIGIN",
-    "TRUST_PROXY"
+    "TRUST_PROXY",
+    "REGISTRATION"
   ],
   "tasks": {
     "build": {

@@ -6,7 +6,8 @@ import type {
   MovieMetadata,
   TvMetadata,
 } from "@tsundo/shared";
-import { authFetch, getAuthToken } from "../auth";
+import { authFetch } from "../auth";
+import { currentSession } from "../session";
 import { upsertBookCards } from "./bookCards";
 import type { TsundoDatabase } from "./database";
 import { upsertCards } from "./gameCards";
@@ -114,7 +115,7 @@ export async function refreshCardCaches(
     ids.add(item.sourceId);
     idsByType.set(item.mediaType, ids);
   }
-  const guest = !getAuthToken();
+  const guest = !currentSession();
   if (guest) idsByType = await guestRefreshIds(db, idsByType, Date.now());
   const batchSize = guest ? GUEST_BATCH_SIZE : 100;
   const ids = (type: MediaType) => [...(idsByType.get(type) ?? [])].sort();

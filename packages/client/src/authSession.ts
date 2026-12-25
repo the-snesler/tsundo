@@ -1,66 +1,113 @@
 import type { AuthStatus } from "./auth";
+import { hasUserId, type Session } from "./session";
 
-export interface AuthSessionState {
-  mode: "checking" | "setup" | "app" | "guest" | "unreachable";
+export type AuthSessionState = {
+  /** What the server last said about itself, when it answered. */
   setupRequired?: boolean;
-}
+  registrationOpen?: boolean;
+} & (
+  | { mode: "checking" | "setup" | "guest" | "unreachable" }
+  | { mode: "app"; session: Session }
+);
+
+/** How often an offline start with an unknown user asks who it is. */
+const IDENTIFY_RETRY_MS = 5000;
 
 /** Owns status checks across retries and tab changes. A response can only
  * change the session that requested it; later checks and local sign-in/out
  * actions invalidate earlier responses even when their tokens match. */
 export function createAuthSessionMonitor({
-  readToken,
+  currentSession,
+  adoptStoredSession,
+  identifySession,
+  endSession,
   readStatus,
-  clearToken,
   stopSync,
   onState,
 }: {
-  readToken: () => string | null;
-  readStatus: () => Promise<AuthStatus>;
-  clearToken: () => void;
+  currentSession: () => Session | null;
+  adoptStoredSession: () => Session | null;
+  identifySession: (token: string, userId: string) => Session;
+  endSession: (token: string) => void;
+  readStatus: (session: Session | null) => Promise<AuthStatus>;
   stopSync: () => void;
   onState: (state: AuthSessionState) => void;
 }) {
   let generation = 0;
   let disposed = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
 
   function invalidate() {
     generation++;
+    clearTimeout(retry);
   }
 
   async function check({ allowOffline = false } = {}) {
-    const request = ++generation;
-    const expectedToken = readToken();
+    invalidate();
+    const request = generation;
+    const session = currentSession();
     const current = () =>
-      !disposed && request === generation && readToken() === expectedToken;
+      !disposed &&
+      request === generation &&
+      currentSession()?.token === session?.token;
     try {
-      const status = await readStatus();
+      const status = await readStatus(session);
       if (!current()) return;
-      if (status.authenticated && expectedToken) {
-        onState({ mode: "app", setupRequired: status.setupRequired });
+      const { setupRequired, registrationOpen } = status;
+      if (status.authenticated && status.user && session) {
+        onState({
+          mode: "app",
+          // The server decides whose session it is, whatever was remembered.
+          session:
+            session.userId === status.user.id
+              ? session
+              : identifySession(session.token, status.user.id),
+          setupRequired,
+          registrationOpen,
+        });
       } else {
-        clearToken();
+        if (session) endSession(session.token);
         stopSync();
         onState({
-          mode: status.setupRequired ? "setup" : "guest",
-          setupRequired: status.setupRequired,
+          mode: setupRequired ? "setup" : "guest",
+          setupRequired,
+          registrationOpen,
         });
       }
     } catch {
-      if (current()) {
-        // Sessions established in this tab can keep their offline library.
-        // A token newly received from another tab must validate first.
-        onState({
-          mode: allowOffline && expectedToken ? "app" : "unreachable",
-        });
+      if (!current()) return;
+      // Sessions established in this tab can keep their offline library.
+      // A token newly received from another tab must validate first.
+      if (!allowOffline || !session) {
+        onState({ mode: "unreachable" });
+        return;
       }
+      onState({ mode: "app", session });
+      // Nothing syncs until the server has said whose library this is.
+      if (!hasUserId(session))
+        retry = setTimeout(
+          () => void check({ allowOffline: true }),
+          IDENTIFY_RETRY_MS,
+        );
     }
   }
 
+  /** The stored session may have changed: another tab signed in or out, or
+   *  this tab's own session was rejected. */
   async function storageChanged() {
+    const before = currentSession();
+    const session = adoptStoredSession();
+    if (session && session.token === before?.token) {
+      // The same sign-in; at most another tab learned whose it is.
+      if (session.userId !== before.userId) {
+        invalidate();
+        onState({ mode: "app", session });
+      }
+      return;
+    }
     invalidate();
     stopSync();
-    if (!readToken()) {
+    if (!session) {
       onState({ mode: "guest" });
       return;
     }
