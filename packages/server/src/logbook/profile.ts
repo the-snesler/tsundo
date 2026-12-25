@@ -20,7 +20,9 @@ const MAX_CACHED = 100;
  * hidden profile all get the same answer.
  *
  * Reading a logbook means reading the whole library, so entries are kept for a
- * minute. They are kept here rather than by the browser or a proxy (as the
+ * minute, or until the user's library changes: a deleted entry must not
+ * linger. (Titles and covers come from shared cards, so those can lag.) They
+ * are kept here rather than by the browser or a proxy (as the
  * feed's are) so that whether the profile is public is checked every time, and
  * hiding it works at once.
  */
@@ -35,19 +37,31 @@ export function registerProfileRoutes(
   });
   const cache = new Map<
     string,
-    { expiresAt: number; entries: Promise<PublicLogbookEntry[]> }
+    {
+      seq: number;
+      expiresAt: number;
+      entries: Promise<PublicLogbookEntry[]>;
+    }
   >();
-  const readEntries = (userId: string, timeZone: string) => {
+  const readEntries = async (userId: string, timeZone: string) => {
+    // Every write to the library, deletions included, takes a new seq. Read
+    // before the entries, so a write in between only causes another read.
+    const { seq } = await database
+      .selectFrom("library_items")
+      .select((eb) => eb.fn.coalesce(eb.fn.max("seq"), eb.lit(0)).as("seq"))
+      .where("user_id", "=", userId)
+      .executeTakeFirstOrThrow();
     const key = `${userId} ${timeZone}`;
     const cached = cache.get(key);
-    if (cached && cached.expiresAt > Date.now()) return cached.entries;
+    if (cached && cached.seq === seq && cached.expiresAt > Date.now())
+      return cached.entries;
     const entries = readPublicLogbook(database, userId, {
       timeZone,
       limit: PROFILE_ENTRY_LIMIT,
     });
     // Deleting first moves the key to the end, so the first is the oldest.
     cache.delete(key);
-    cache.set(key, { expiresAt: Date.now() + ENTRIES_TTL_MS, entries });
+    cache.set(key, { seq, expiresAt: Date.now() + ENTRIES_TTL_MS, entries });
     if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
     entries.catch(() => cache.delete(key));
     return entries;

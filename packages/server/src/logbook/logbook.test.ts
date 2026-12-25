@@ -371,19 +371,30 @@ describe("public profile", () => {
     },
   );
 
-  it("reads a library at most once a minute, but checks access each time", async () => {
+  it("reads an unchanged library once a minute, but checks access each time", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       await addUser("u1", "sam");
       await enable();
-      const count = async () =>
-        ((await (await profile("sam")).json()) as PublicProfileResponse).entries
-          .length;
-      expect(await count()).toBe(0);
+      const titles = async () =>
+        (
+          (await (await profile("sam")).json()) as PublicProfileResponse
+        ).entries.map((entry) => entry.title);
+      expect(await titles()).toEqual([]);
+      // A change to the library shows at once, a deletion above all.
       await seed();
-      expect(await count()).toBe(0);
+      const all = await titles();
+      expect(all).toHaveLength(4);
+      await sql`UPDATE library_items SET deleted = 1, seq = 1000
+        WHERE media_type = 'game'`.execute(database);
+      const kept = await titles();
+      expect(kept).toEqual(all.filter((title) => title !== "A game"));
+      expect(kept.length).toBeLessThan(all.length);
+      // A renamed card is not the library's change, so it waits.
+      await sql`UPDATE movie_metadata SET name = 'Renamed'`.execute(database);
+      expect(await titles()).toEqual(kept);
       vi.advanceTimersByTime(60_000);
-      expect(await count()).toBe(4);
+      expect(await titles()).toContain("Renamed");
       await setProfile(false);
       expect((await profile("sam")).status).toBe(404);
     } finally {
@@ -399,5 +410,19 @@ describe("public profile", () => {
     const limited = await profile("sam");
     expect(limited.status).toBe(429);
     expect(limited.headers.get("retry-after")).toBeTruthy();
+  });
+
+  it("tells addresses behind a trusted proxy apart", async () => {
+    const proxied = new Hono();
+    profiles.registerProfileRoutes(proxied, database, { trustProxy: true });
+    const status = async (address: string) =>
+      (
+        await proxied.request("/api/public/profile/nobody", {
+          headers: { "x-forwarded-for": address },
+        })
+      ).status;
+    for (let i = 0; i < 60; i++) await status("10.0.0.1");
+    expect(await status("10.0.0.1")).toBe(429);
+    expect(await status("10.0.0.2")).toBe(404);
   });
 });

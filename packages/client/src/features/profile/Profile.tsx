@@ -37,9 +37,10 @@ function ProfilePage({ segment }: { segment: string }) {
     let active = true;
     async function load(): Promise<ProfileState> {
       const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
-      const res = await authFetch(
-        `/api/public/profile/${segment}?tz=${encodeURIComponent(timeZone)}`,
-      );
+      const path = `/api/public/profile/${segment}`;
+      let res = await authFetch(`${path}?tz=${encodeURIComponent(timeZone)}`);
+      // A zone the server does not know: days in UTC are better than nothing.
+      if (res.status === 400) res = await authFetch(path);
       if (res.status === 404) return { status: "not-found" };
       if (res.status === 429)
         return {

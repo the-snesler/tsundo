@@ -153,8 +153,8 @@ from the next request. A hidden profile, a user without a feed and a name nobody
 has all give the same 404.
 
 The page reads `GET /api/public/profile/<username>?tz=<zone>`, which returns
-`{ "username", "entries" }` with the feed's entries. New entries take up to a
-minute to appear. It is limited to sixty requests per minute per client address,
+`{ "username", "entries" }` with the feed's entries. Changes to your library show
+at once; a renamed title or new cover can take a minute. It is limited to sixty requests per minute per client address,
 and like the feed it can be fetched from any origin.
 
 ## Apprise reminders

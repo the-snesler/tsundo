@@ -41,8 +41,13 @@ function SecretUrlSection<T extends SecretUrlSettings>({
   revokedMessage: string;
   /** Called with the new settings after each change made here. */
   onChange?: (settings: T) => void;
-  /** Extra controls while the URL is active. */
-  renderActive?: (settings: T, update: (settings: T) => void) => ReactNode;
+  /** Extra controls while the URL is active; `patch` saves a change to its
+   *  settings, and `busy` is set while any change is being saved. */
+  renderActive?: (
+    settings: T,
+    patch: (changes: Partial<T>) => void,
+    busy: boolean,
+  ) => ReactNode;
   /** Extra content shown with a freshly revealed URL. */
   children?: (url: string) => ReactNode;
 }) {
@@ -71,26 +76,16 @@ function SecretUrlSection<T extends SecretUrlSettings>({
     onChange?.(next);
   }
 
-  async function change(create: boolean) {
+  /** Runs one change at a time, so no response can undo a later one. */
+  async function change(action: () => Promise<void>) {
     setBusy(true);
     setError(null);
     setMessage(null);
     try {
-      if (create) {
-        const result = await request<T & { path: string }>(settingsPath, {
-          method: "POST",
-        });
-        update(result);
-        setUrl(new URL(result.path, window.location.origin).href);
-        setMessage(
-          `${capitalize(noun)} URL created. Previous URLs are now revoked.`,
-        );
-      } else {
-        update(await request<T>(settingsPath, { method: "DELETE" }));
-        setUrl(null);
-        setMessage(revokedMessage);
-      }
+      await action();
     } catch (reason) {
+      // It may have failed because another tab changed or revoked this.
+      await request<T>(settingsPath).then(update, () => {});
       setError(
         reason instanceof Error ? reason.message : `Could not update ${noun}.`,
       );
@@ -98,11 +93,38 @@ function SecretUrlSection<T extends SecretUrlSettings>({
       setBusy(false);
     }
   }
+  const create = () =>
+    change(async () => {
+      const result = await request<T & { path: string }>(settingsPath, {
+        method: "POST",
+      });
+      update(result);
+      setUrl(new URL(result.path, window.location.origin).href);
+      setMessage(
+        `${capitalize(noun)} URL created. Previous URLs are now revoked.`,
+      );
+    });
+  const revoke = () =>
+    change(async () => {
+      update(await request<T>(settingsPath, { method: "DELETE" }));
+      setUrl(null);
+      setMessage(revokedMessage);
+    });
+  const patch = (changes: Partial<T>) =>
+    change(async () =>
+      update(
+        await request<T>(settingsPath, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(changes),
+        }),
+      ),
+    );
 
   return (
     <Section title={title}>
       {description}
-      {url && (
+      {url && settings?.enabled && (
         <>
           <label className="mt-4 block text-sm text-muted">
             Private {noun} URL — copy it now
@@ -128,7 +150,7 @@ function SecretUrlSection<T extends SecretUrlSettings>({
           type="button"
           className={buttonClass}
           disabled={busy || !settings}
-          onClick={() => void change(true)}
+          onClick={() => void create()}
         >
           {settings?.enabled
             ? "Generate replacement URL"
@@ -139,13 +161,14 @@ function SecretUrlSection<T extends SecretUrlSettings>({
             type="button"
             className={buttonClass}
             disabled={busy}
-            onClick={() => void change(false)}
+            onClick={() => void revoke()}
           >
             Revoke {noun}
           </button>
         )}
       </div>
-      {settings?.enabled && renderActive?.(settings, update)}
+      {settings?.enabled &&
+        renderActive?.(settings, (changes) => void patch(changes), busy)}
       <Feedback message={message} error={error} />
     </Section>
   );
@@ -188,13 +211,17 @@ export function LogbookFeedSection() {
       noun="logbook feed"
       revokedMessage="Logbook feed revoked. Your profile is not public."
       onChange={({ profileEnabled }) =>
-        setSettings({ ...settings, publicProfile: profileEnabled })
+        setSettings((current) => ({
+          ...current,
+          publicProfile: profileEnabled,
+        }))
       }
-      renderActive={({ profileEnabled }, update) => (
+      renderActive={({ profileEnabled }, patch, busy) => (
         <ProfileToggle
           username={settings.username}
           enabled={profileEnabled}
-          onChange={update}
+          busy={busy}
+          onChange={(profileEnabled) => patch({ profileEnabled })}
         />
       )}
       description={
@@ -233,34 +260,15 @@ const { entries } = await res.json();
 function ProfileToggle({
   username,
   enabled,
+  busy,
   onChange,
 }: {
   username: string;
   enabled: boolean;
-  onChange: (settings: LogbookFeedSettings) => void;
+  busy: boolean;
+  onChange: (enabled: boolean) => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const href = profileHref(username);
-
-  async function save(profileEnabled: boolean) {
-    setBusy(true);
-    setError(null);
-    try {
-      onChange(
-        await request<LogbookFeedSettings>("/api/settings/logbook-feed", {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ profileEnabled }),
-        }),
-      );
-    } catch {
-      setError("Could not update your profile.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <div className="mt-5 border-t border-divider pt-4">
       <label className="flex items-center gap-2 text-sm text-ink">
@@ -268,7 +276,7 @@ function ProfileToggle({
           type="checkbox"
           checked={enabled}
           disabled={busy}
-          onChange={(event) => void save(event.currentTarget.checked)}
+          onChange={(event) => onChange(event.currentTarget.checked)}
           className="size-4 accent-[var(--color-accent)]"
         />
         Public profile
@@ -285,7 +293,6 @@ function ProfileToggle({
           </Link>
         </p>
       )}
-      <Feedback message={null} error={error} />
     </div>
   );
 }
