@@ -394,7 +394,7 @@ describe("public profile", () => {
   it("limits requests per address, found or not", async () => {
     await addUser("u1", "sam");
     await enable();
-    for (let i = 0; i < 30; i++)
+    for (let i = 0; i < 60; i++)
       expect((await profile(i % 2 ? "sam" : "nobody")).status).not.toBe(429);
     const limited = await profile("sam");
     expect(limited.status).toBe(429);

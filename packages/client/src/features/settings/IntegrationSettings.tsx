@@ -211,8 +211,9 @@ export function LogbookFeedSection() {
             disables the previous URL within five minutes.
           </p>
           <p className="mt-2 text-xs text-muted">
-            A new feed also makes your profile public, a page with your username
-            and logbook. You can turn that off and keep the feed.
+            A new feed also makes your profile public: a page with your username
+            and logbook, at an address anyone can guess. You can turn it off and
+            keep the feed.
           </p>
         </>
       }
@@ -274,7 +275,7 @@ function ProfileToggle({
       </label>
       <p className="mt-2 text-xs text-muted">
         Shows your username and logbook to anyone, without signing in. Unlike
-        the feed’s secret URL, the address is easy to guess: it is just your
+        the feed’s private URL, the address is easy to guess: it is just your
         username. A replacement feed URL does not change it.
       </p>
       {enabled && (

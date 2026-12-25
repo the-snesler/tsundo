@@ -30,7 +30,7 @@ export function registerProfileRoutes(
   options: { trustProxy?: boolean } = {},
 ): void {
   const checkLimit = createRateLimit({
-    limit: 30,
+    limit: 60,
     trustProxy: options.trustProxy,
   });
   const cache = new Map<
