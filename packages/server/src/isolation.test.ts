@@ -8,6 +8,7 @@ import {
   type AuthUser,
   type ReplicatedLibraryItem,
 } from "@tsundo/shared";
+import { FakeOidcProvider } from "./auth/fakeOidcProvider.js";
 import type { Database } from "./db/types.js";
 import type * as TitlesModule from "./metadata/itemTitles.js";
 import type * as ReleaseModule from "./metadata/releaseRefresh.js";
@@ -38,6 +39,7 @@ let release: typeof ReleaseModule;
 let notifications: typeof NotificationsModule;
 let alice: Account;
 let bob: Account;
+const provider = new FakeOidcProvider();
 
 const sha256 = (value: string) =>
   createHash("sha256").update(value).digest("hex");
@@ -182,10 +184,23 @@ beforeAll(async () => {
     }),
     async () => {},
   );
+  await provider.start();
+  Object.assign(process.env, {
+    OIDC_ISSUER: provider.issuer,
+    OIDC_CLIENT_ID: provider.clientId,
+    OIDC_CLIENT_SECRET: provider.clientSecret,
+    OIDC_LABEL: "Test SSO",
+    PUBLIC_URL: "http://localhost",
+  });
   // Notification routes capture fetch when mounted: nothing here goes online.
+  const { fetch } = globalThis;
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => new Response("OK")),
+    vi.fn(async (...args: Parameters<typeof fetch>) =>
+      String(args[0]).startsWith(provider.issuer)
+        ? fetch(...args)
+        : new Response("OK"),
+    ),
   );
   const { createApp } = await import("./app.js");
   app = createApp(imports);
@@ -202,8 +217,9 @@ beforeAll(async () => {
   expect(bob.user.id).not.toBe(alice.user.id);
 });
 
-afterAll(() => {
+afterAll(async () => {
   vi.unstubAllGlobals();
+  await provider.stop();
 });
 
 describe("route coverage", () => {
@@ -248,6 +264,14 @@ describe("route coverage", () => {
       "POST /api/auth/logout",
       "POST /api/auth/password",
       "POST /api/auth/username",
+      "GET /api/auth/account",
+      "POST /api/auth/oidc/start",
+      "GET /api/auth/oidc/authorize",
+      "GET /api/auth/oidc/callback",
+      "POST /api/auth/oidc/exchange",
+      "POST /api/auth/oidc/create",
+      "POST /api/auth/oidc/login",
+      "DELETE /api/auth/oidc/link",
       "GET /api/calendar/feed/:token/library.ics",
       "GET /api/public/logbook/:token",
     ];
@@ -413,6 +437,7 @@ describe("accounts and settings", () => {
       authenticated: true,
       user: alice.user,
       registrationOpen: true,
+      ssoLabel: "Test SSO",
     });
     // Alice's password still signs her in; it no longer opens Bob's account.
     await json(null, "POST", "/api/auth/login", {
@@ -435,6 +460,77 @@ describe("accounts and settings", () => {
     expect((await call(session, "GET", "/api/settings")).status).toBe(401);
     expect((await call(bob, "GET", "/api/settings")).status).toBe(200);
     expect((await call(alice, "GET", "/api/settings")).status).toBe(200);
+  });
+});
+
+describe("single sign-on", () => {
+  /** Signs in at the provider as `sub` and returns what the client trades in. */
+  async function signIn(sub: string, by: Account | null) {
+    provider.user = { sub, email: `${sub}@example.com` };
+    const { url, verifier } = await json<{ url: string; verifier: string }>(
+      by,
+      "POST",
+      "/api/auth/oidc/start",
+      { intent: by ? "link" : "login" },
+    );
+    const authorize = await app.request(url);
+    const atProvider = await fetch(authorize.headers.get("location")!, {
+      redirect: "manual",
+    });
+    const callback = await app.request(atProvider.headers.get("location")!, {
+      headers: { cookie: authorize.headers.get("set-cookie")!.split(";")[0] },
+    });
+    const hash = new URL(callback.headers.get("location")!).hash.slice(1);
+    return { code: new URLSearchParams(hash).get("sso"), verifier };
+  }
+  const account = (by: Account) =>
+    json<{ sso: object }>(by, "GET", "/api/auth/account");
+  const exchange = "/api/auth/oidc/exchange";
+
+  it("links, signs in and unlinks only the caller", async () => {
+    const hers = await signIn("hers", alice);
+    // Not even with everything but her session.
+    expect((await call(bob, "POST", exchange, hers)).status).toBe(400);
+    await json(alice, "POST", exchange, await signIn("hers", alice));
+    expect((await account(bob)).sso).toMatchObject({
+      linked: false,
+      email: null,
+    });
+    // Her identity is not his to take; his own is.
+    const stolen = await signIn("hers", bob);
+    expect((await call(bob, "POST", exchange, stolen)).status).toBe(409);
+    await json(bob, "POST", exchange, await signIn("his", bob));
+
+    for (const [sub, { user }] of [
+      ["hers", alice],
+      ["his", bob],
+    ] as const)
+      expect(
+        await json(null, "POST", exchange, await signIn(sub, null)),
+      ).toMatchObject({ user });
+
+    await json(bob, "DELETE", "/api/auth/oidc/link");
+    expect((await account(bob)).sso).toMatchObject({ linked: false });
+    expect((await account(alice)).sso).toMatchObject({
+      linked: true,
+      email: "hers@example.com",
+    });
+  });
+
+  it("creates an account that starts out empty", async () => {
+    const { choose } = await json<{ choose: { ticket: string } }>(
+      null,
+      "POST",
+      exchange,
+      await signIn("carol", null),
+    );
+    const carol = await json<Account>(null, "POST", "/api/auth/oidc/create", {
+      ticket: choose.ticket,
+      username: "Carol",
+    });
+    expect(carol.user).toMatchObject({ username: "Carol", isAdmin: false });
+    await push(alice, item("game:70"));
+    expect((await pull(carol)).documents).toEqual([]);
   });
 });
 

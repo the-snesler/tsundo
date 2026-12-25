@@ -1,4 +1,4 @@
-import type { AuthUser } from "@tsundo/shared";
+import { PASSWORD_MAX_LENGTH, type AuthUser } from "@tsundo/shared";
 import type { Context } from "hono";
 import type { Kysely } from "kysely";
 import { createHash, randomBytes } from "node:crypto";
@@ -126,4 +126,27 @@ export function readToken(c: Context): string | null {
 
 export function metaFromContext(c: Context): SessionMeta {
   return { userAgent: c.req.header("user-agent") ?? null };
+}
+
+/** The username and password in a request body, or null without both. */
+export async function readCredentials(c: Context): Promise<{
+  username: string;
+  password: string;
+} | null> {
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  const username =
+    typeof body?.username === "string"
+      ? normalizeUsername(body.username)
+      : null;
+  const password =
+    typeof body?.password === "string" &&
+    body.password.length <= PASSWORD_MAX_LENGTH
+      ? body.password
+      : "";
+  return username && password ? { username, password } : null;
+}
+
+function normalizeUsername(username: string): string | null {
+  const trimmed = username.trim();
+  return trimmed.length > 0 && trimmed.length <= 64 ? trimmed : null;
 }

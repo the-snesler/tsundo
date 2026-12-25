@@ -8,6 +8,12 @@ services:
       - PORT=3001
       # Let others create accounts (see docs/integrations.md, Accounts).
       # - REGISTRATION=open
+      # Single sign-on (docs/integrations.md, Single sign-on).
+      # - PUBLIC_URL=https://tsundo.example.com
+      # - OIDC_ISSUER=https://auth.example.com/application/o/tsundo/
+      # - OIDC_CLIENT_ID=
+      # - OIDC_CLIENT_SECRET=
+      # - OIDC_LABEL=authentik
       # Swap to an external Postgres later by setting DATABASE_URL here.
     volumes:
       - tsundo-data:/data

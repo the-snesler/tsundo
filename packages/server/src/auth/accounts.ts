@@ -5,6 +5,8 @@ import { randomBytes } from "node:crypto";
 import type { Database } from "../db/types.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
 
+export const USERNAME_TAKEN = "That username is already taken.";
+
 /** Usernames are unique by this, so "Sam" and "sam" are one account. */
 export function usernameKey(username: string): string {
   return username.toLowerCase();
@@ -14,6 +16,9 @@ export interface Account {
   id: string;
   username: string;
   isAdmin: boolean;
+  hasPassword: boolean;
+  /** Issuers of the single sign-on identities linked to the account. */
+  issuers: string[];
   createdAt: number;
   /** Library items, not counting deleted ones. */
   items: number;
@@ -23,12 +28,17 @@ export interface Account {
 export async function listAccounts(
   database: Kysely<Database>,
 ): Promise<Account[]> {
+  const identities = await database
+    .selectFrom("user_identities")
+    .select(["user_id", "issuer"])
+    .execute();
   const rows = await database
     .selectFrom("users")
     .select((eb) => [
       "id",
       "username",
       "is_admin",
+      "password_hash",
       "created_at",
       eb
         .selectFrom("library_items")
@@ -44,6 +54,10 @@ export async function listAccounts(
     id: row.id,
     username: row.username,
     isAdmin: row.is_admin === 1,
+    hasPassword: row.password_hash !== null,
+    issuers: identities
+      .filter((identity) => identity.user_id === row.id)
+      .map((identity) => identity.issuer),
     createdAt: row.created_at,
     items: Number(row.items ?? 0),
   }));
@@ -167,7 +181,7 @@ export async function createFirstUser(
 export async function createUser(
   database: Kysely<Database>,
   username: string,
-  password: string,
+  passwordHash: string | null,
 ): Promise<AuthUser | null> {
   const id = randomBytes(16).toString("hex");
   const now = Date.now();
@@ -177,7 +191,8 @@ export async function createUser(
       id,
       username,
       username_key: usernameKey(username),
-      password_hash: await hashPassword(password),
+      password_hash: passwordHash,
+      email: null,
       is_admin: 0,
       library_theme: DEFAULT_LIBRARY_THEME,
       show_progress_bars: 0,
@@ -207,19 +222,16 @@ export async function verifyLogin(
   return toAuthUser(row);
 }
 
-export async function checkPassword(
+export async function getPasswordHash(
   database: Kysely<Database>,
   userId: string,
-  password: string,
-): Promise<boolean> {
+): Promise<string | null> {
   const row = await database
     .selectFrom("users")
     .select("password_hash")
     .where("id", "=", userId)
     .executeTakeFirst();
-  return (
-    !!row?.password_hash && (await verifyPassword(password, row.password_hash))
-  );
+  return row?.password_hash ?? null;
 }
 
 export async function hasUsers(database: Kysely<Database>): Promise<boolean> {

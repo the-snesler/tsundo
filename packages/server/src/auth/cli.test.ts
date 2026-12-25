@@ -104,7 +104,18 @@ describe("list-users and usage", () => {
     expect(out.split("\n")).toHaveLength(2);
     expect(out).toMatch(/^Sam\tadmin\t0 items/);
     expect(out).toContain(`Eve\tuser\t0 items`);
-    expect(out).toContain(eve.user.id);
+    expect(out).toContain(`${eve.user.id}\tpassword`);
+    // As one who only uses single sign-on.
+    await db
+      .updateTable("users")
+      .set({ password_hash: null })
+      .where("id", "=", eve.user.id)
+      .execute();
+    expect((await cli(["list-users"])).out).toContain(
+      `${eve.user.id}\tno login`,
+    );
+    await insertRow("user_identities", eve.user.id);
+    expect((await cli(["list-users"])).out).toContain(`${eve.user.id}\tsso`);
   });
 
   it("explains itself instead of guessing", async () => {

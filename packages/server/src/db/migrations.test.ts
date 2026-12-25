@@ -183,6 +183,7 @@ describe("migration 31: users", () => {
         username: "Äda",
         username_key: "äda",
         password_hash: "hash",
+        email: null,
         is_admin: 1,
         library_theme: "oak",
         show_progress_bars: 1,
@@ -223,6 +224,7 @@ describe("migration 31: users", () => {
       authenticated: true,
       user: { id: "owner", username: "Äda", isAdmin: true },
       registrationOpen: false,
+      ssoLabel: null,
     });
     expect(await status("revoked")).toMatchObject({ authenticated: false });
   });

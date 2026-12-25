@@ -7,6 +7,7 @@ import {
   parseRegistration,
   registerAuthRoutes,
 } from "./auth/index.js";
+import { parseOidcConfig } from "./auth/oidc.js";
 import { isSessionActive } from "./auth/sessions.js";
 import { registerBooksRoutes } from "./books/routes.js";
 import { registerGamesRoutes } from "./games/routes.js";
@@ -58,6 +59,7 @@ export function createApp(importService = new ImportService(db)): Hono {
   registerAuthRoutes(app, undefined, {
     trustProxy,
     registrationOpen: parseRegistration(process.env.REGISTRATION),
+    oidc: parseOidcConfig(process.env),
   });
   registerImageRoutes(app);
   registerCalendarFeedRoutes(app);
