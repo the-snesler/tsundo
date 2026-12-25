@@ -220,6 +220,7 @@ describe("migration 31: users", () => {
       setupRequired: false,
       authenticated: true,
       user: { id: "owner", username: "Äda", isAdmin: true },
+      registrationOpen: false,
     });
     expect(await status("revoked")).toMatchObject({ authenticated: false });
   });
@@ -254,7 +255,7 @@ describe("migration 31: users", () => {
     const response = await authApp().request("/api/auth/setup", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "Ada", password: "pw" }),
+      body: JSON.stringify({ username: "Ada", password: "password" }),
     });
     expect(await response.json()).toMatchObject({ user: { id: "owner" } });
   });

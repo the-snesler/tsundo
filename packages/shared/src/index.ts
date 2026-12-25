@@ -99,6 +99,15 @@ export type {
   WatchOfferKind,
   WatchProvider,
 } from "./watch.js";
+export {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_RULE,
+  USERNAME_PATTERN,
+  USERNAME_RULE,
+  credentialsProblem,
+  passwordProblem,
+} from "./accounts.js";
 export { DEFAULT_LIBRARY_THEME, LIBRARY_THEMES } from "./settings.js";
 export type {
   LibraryTheme,

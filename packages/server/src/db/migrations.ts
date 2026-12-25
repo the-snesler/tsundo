@@ -1062,7 +1062,63 @@ const migrations: Migration[] = [
       );
     },
   },
+  {
+    id: 32,
+    name: "deleted_users",
+    async up(db) {
+      await db.schema
+        .createTable("deleted_users")
+        .addColumn("id", "text", (c) => c.primaryKey())
+        .addColumn("deleted_at", "integer", (c) => c.notNull())
+        .execute();
+      for (const table of [
+        "auth_sessions",
+        "library_items",
+        "calendar_subscription",
+        "logbook_feed",
+        "notification_settings",
+        "notification_deliveries",
+        "import_connections",
+        "import_settings",
+        "import_items",
+        "import_book_links",
+        "tv_progress",
+      ])
+        await refuseDeletedUsers(db, table);
+    },
+  },
 ];
+
+/**
+ * Makes inserts for a deleted user fail. An account can be deleted by the CLI
+ * while the server is in the middle of work for it (an import takes minutes),
+ * which would otherwise leave rows behind that belong to nobody. Every new
+ * table with a user_id needs this; rebuilding a table drops its triggers.
+ */
+async function refuseDeletedUsers(
+  db: Kysely<Database>,
+  table: string,
+): Promise<void> {
+  await sql`CREATE TRIGGER ${sql.ref(`${table}_deleted_user`)}
+    BEFORE INSERT ON ${sql.table(table)}
+    WHEN EXISTS (SELECT 1 FROM deleted_users WHERE id = NEW.user_id)
+    BEGIN SELECT RAISE(ABORT, 'this user was deleted'); END`.execute(db);
+}
+
+/** Whether the database is not exactly at this release's schema. */
+export async function hasPendingMigrations(
+  db: Kysely<Database>,
+): Promise<boolean> {
+  const bookkeeping = await sql`SELECT 1 FROM sqlite_master
+    WHERE type = 'table' AND name = 'migrations'`.execute(db);
+  if (bookkeeping.rows.length === 0) return true;
+  const applied = await db.selectFrom("migrations").select("id").execute();
+  const ids = new Set(applied.map((row) => row.id));
+  return (
+    ids.size !== migrations.length ||
+    migrations.some((migration) => !ids.has(migration.id))
+  );
+}
 
 /**
  * Ensures the `migrations` bookkeeping table exists, then applies every

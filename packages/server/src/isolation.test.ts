@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Hono } from "hono";
 import type { Kysely } from "kysely";
 import { sql } from "kysely";
@@ -21,6 +22,7 @@ import type { ImportService } from "./imports/service.js";
  * forgets its user finds a row to leak.
  */
 process.env.DATABASE_URL = "sqlite://:memory:";
+process.env.REGISTRATION = "open";
 
 interface Account {
   token: string;
@@ -36,6 +38,9 @@ let release: typeof ReleaseModule;
 let notifications: typeof NotificationsModule;
 let alice: Account;
 let bob: Account;
+
+const sha256 = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
 
 async function call(
   account: Account | null,
@@ -88,22 +93,21 @@ function item(
     ...patch,
   };
 }
+const syncPath = (account: Account, route: "push" | "pull" | "stream") =>
+  `/api/sync/library_items/${route}?user=${account.user.id}`;
 const push = (
   account: Account,
   doc: ReplicatedLibraryItem,
   assumedMasterState: ReplicatedLibraryItem | null = null,
 ) =>
-  json<ReplicatedLibraryItem[]>(
-    account,
-    "POST",
-    "/api/sync/library_items/push",
-    [{ newDocumentState: doc, assumedMasterState }],
-  );
+  json<ReplicatedLibraryItem[]>(account, "POST", syncPath(account, "push"), [
+    { newDocumentState: doc, assumedMasterState },
+  ]);
 const pull = (account: Account, checkpoint: { seq: number } | null = null) =>
   json<{
     documents: ReplicatedLibraryItem[];
     checkpoint: { seq: number } | null;
-  }>(account, "POST", "/api/sync/library_items/pull", { checkpoint });
+  }>(account, "POST", syncPath(account, "pull"), { checkpoint });
 const library = async (account: Account) =>
   new Map((await pull(account)).documents.map((doc) => [doc.id, doc]));
 
@@ -126,6 +130,31 @@ async function broadcasts(run: () => Promise<unknown>) {
   }
   return events;
 }
+
+/** Opens the account's stream and collects what arrives. */
+const openStream = async (account: Account) => {
+  const response = await app.request(
+    `${syncPath(account, "stream")}&token=${account.token}`,
+  );
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  const done = (async () => {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  })();
+  return {
+    text: () => text,
+    done,
+    close: async () => {
+      await reader.cancel();
+      await done;
+    },
+  };
+};
 
 beforeAll(async () => {
   const dbModule = await import("./db/index.js");
@@ -165,26 +194,12 @@ beforeAll(async () => {
     username: "Alice",
     password: "alice-password",
   });
-  // No route creates a second account yet.
-  const row = await db
-    .selectFrom("users")
-    .selectAll()
-    .executeTakeFirstOrThrow();
-  await db
-    .insertInto("users")
-    .values({
-      ...row,
-      id: "bob-id",
-      username: "Bob",
-      username_key: "bob",
-      is_admin: 0,
-    })
-    .execute();
-  bob = await json<Account>(null, "POST", "/api/auth/login", {
-    username: "bob",
-    password: "alice-password",
+  bob = await json<Account>(null, "POST", "/api/auth/signup", {
+    username: "Bob",
+    password: "bobs-password",
   });
-  expect(bob.user).toEqual({ id: "bob-id", username: "Bob", isAdmin: false });
+  expect(bob.user).toMatchObject({ username: "Bob", isAdmin: false });
+  expect(bob.user.id).not.toBe(alice.user.id);
 });
 
 afterAll(() => {
@@ -227,6 +242,7 @@ describe("route coverage", () => {
     const ownCredential = [
       "GET /api/auth/status",
       "POST /api/auth/setup",
+      "POST /api/auth/signup",
       "POST /api/auth/login",
       "POST /api/auth/logout",
       "POST /api/auth/password",
@@ -283,29 +299,7 @@ describe("sync", () => {
   });
 
   it("streams a push only to its own user over SSE", async () => {
-    const open = async (account: Account) => {
-      const response = await app.request(
-        `/api/sync/library_items/stream?token=${account.token}`,
-      );
-      const reader = response.body!.getReader();
-      const decoder = new TextDecoder();
-      let text = "";
-      const done = (async () => {
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) return;
-          text += decoder.decode(chunk.value, { stream: true });
-        }
-      })();
-      return {
-        text: () => text,
-        close: async () => {
-          await reader.cancel();
-          await done;
-        },
-      };
-    };
-    const [hers, his] = await Promise.all([open(alice), open(bob)]);
+    const [hers, his] = await Promise.all([openStream(alice), openStream(bob)]);
     try {
       await vi.waitFor(() => {
         expect(hers.text()).toContain("ping");
@@ -325,6 +319,58 @@ describe("sync", () => {
   });
 });
 
+describe("sync sessions", () => {
+  it("syncs a browser database only with its own user's session", async () => {
+    const before = await library(bob);
+    // Alice's database, by a tab whose session is Bob's (or that does not say).
+    for (const query of [`?user=${alice.user.id}`, ""]) {
+      const base = "/api/sync/library_items";
+      const push = await call(bob, "POST", `${base}/push${query}`, [
+        { newDocumentState: item("game:66"), assumedMasterState: null },
+      ]);
+      const pull = await call(bob, "POST", `${base}/pull${query}`, {});
+      const stream = await call(bob, "GET", `${base}/stream${query}`);
+      expect([push.status, pull.status, stream.status]).toEqual(
+        query ? [409, 409, 409] : [400, 400, 400],
+      );
+    }
+    expect(await library(bob)).toEqual(before);
+    expect((await library(alice)).has("game:66")).toBe(false);
+  });
+
+  it("sends nothing more on a stream once its session is revoked", async () => {
+    const other = await json<Account>(null, "POST", "/api/auth/login", {
+      username: "bob",
+      password: "bobs-password",
+    });
+    const [revoked, live] = await Promise.all([
+      openStream(other),
+      openStream(bob),
+    ]);
+    try {
+      await vi.waitFor(() => {
+        expect(revoked.text()).toContain("ping");
+        expect(live.text()).toContain("ping");
+      });
+      // Straight in the database, as the CLI does from another process.
+      await db
+        .updateTable("auth_sessions")
+        .set({ revoked_at: 1 })
+        .where("token_hash", "=", sha256(other.token))
+        .execute();
+      await push(bob, item("game:12", { notes: "after the revocation" }));
+      await vi.waitFor(() =>
+        expect(live.text()).toContain("after the revocation"),
+      );
+      // The server ends it rather than leaving it silent.
+      await revoked.done;
+      expect(revoked.text()).not.toContain("after the revocation");
+    } finally {
+      await Promise.all([revoked.close(), live.close()]);
+    }
+  });
+});
+
 describe("accounts and settings", () => {
   it("keeps preferences apart", async () => {
     await json(alice, "PATCH", "/api/settings", { libraryTheme: "oak" });
@@ -340,13 +386,13 @@ describe("accounts and settings", () => {
 
   it("changes only the caller's credentials and revokes only their sessions", async () => {
     const taken = await call(bob, "POST", "/api/auth/username", {
-      currentPassword: "alice-password",
+      currentPassword: "bobs-password",
       newUsername: "ALICE",
     });
     expect(taken.status).toBe(409);
     const old = bob;
     bob = await json<Account>(bob, "POST", "/api/auth/password", {
-      currentPassword: "alice-password",
+      currentPassword: "bobs-password",
       newPassword: "bob-password",
     });
     expect((await call(old, "GET", "/api/settings")).status).toBe(401);
@@ -355,7 +401,7 @@ describe("accounts and settings", () => {
       newUsername: "Bobby",
     });
     expect(bob.user).toEqual({
-      id: "bob-id",
+      id: bob.user.id,
       username: "Bobby",
       isAdmin: false,
     });
@@ -363,6 +409,7 @@ describe("accounts and settings", () => {
       setupRequired: false,
       authenticated: true,
       user: alice.user,
+      registrationOpen: true,
     });
     // Alice's password still signs her in; it no longer opens Bob's account.
     await json(null, "POST", "/api/auth/login", {

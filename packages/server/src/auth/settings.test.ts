@@ -104,9 +104,10 @@ describe("owner account and settings", () => {
       setupRequired: true,
       authenticated: false,
       user: null,
+      registrationOpen: false,
     });
     const created = (await (
-      await post("/api/auth/setup", { username: "Sam", password: "pw" })
+      await post("/api/auth/setup", { username: "Sam", password: "password" })
     ).json()) as { token: string; user: { id: string } };
     expect(created.user).toEqual({
       id: expect.stringMatching(/^[a-f0-9]{32}$/) as string,
@@ -117,23 +118,25 @@ describe("owner account and settings", () => {
       setupRequired: false,
       authenticated: true,
       user: created.user,
+      registrationOpen: false,
     });
     const login = await post("/api/auth/login", {
       username: "sam",
-      password: "pw",
+      password: "password",
     });
     expect(await login.json()).toMatchObject({ user: created.user });
   });
 
   it("creates one account when setups race, and none after", async () => {
     const responses = await Promise.all(
-      ["a", "b", "c"].map((username) =>
-        post("/api/auth/setup", { username, password: "pw" }),
+      ["aa", "bb", "cc"].map((username) =>
+        post("/api/auth/setup", { username, password: "password" }),
       ),
     );
     expect(responses.map((r) => r.status).sort()).toEqual([201, 409, 409]);
     expect(
-      (await post("/api/auth/setup", { username: "d", password: "pw" })).status,
+      (await post("/api/auth/setup", { username: "dd", password: "password" }))
+        .status,
     ).toBe(409);
     expect(
       await database.selectFrom("users").select("id").execute(),
@@ -153,7 +156,7 @@ describe("owner account and settings", () => {
         .execute();
       const created = await post("/api/auth/setup", {
         username: "Sam",
-        password: "pw",
+        password: "password",
       });
       expect(await created.json()).toMatchObject({ user: { id: "old-id" } });
     },
@@ -211,7 +214,7 @@ describe("owner account and settings", () => {
     const originalToken = await setup();
     const renamed = await post(
       "/api/auth/username",
-      { currentPassword: "old-password", newUsername: "New Name" },
+      { currentPassword: "old-password", newUsername: "New-Name" },
       originalToken,
     );
     const renamedToken = ((await renamed.json()) as { token: string }).token;
@@ -227,7 +230,7 @@ describe("owner account and settings", () => {
     expect(
       (
         await post("/api/auth/login", {
-          username: "new name",
+          username: "new-name",
           password: "old-password",
         })
       ).status,
@@ -259,7 +262,7 @@ describe("owner account and settings", () => {
     expect(
       (
         await post("/api/auth/login", {
-          username: "NEW NAME",
+          username: "NEW-NAME",
           password: "old-password",
         })
       ).status,
@@ -267,7 +270,7 @@ describe("owner account and settings", () => {
     expect(
       (
         await post("/api/auth/login", {
-          username: "NEW NAME",
+          username: "NEW-NAME",
           password: "new-password",
         })
       ).status,
