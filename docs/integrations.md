@@ -1,7 +1,7 @@
 # Integrations and public browsing
 
-All integration settings require the owner session and are stored only on the
-server. They do not enter RxDB replication or CSV library exports. Back up the
+All integration settings require a session, belong to the signed-in user, and are
+stored only on the server. They do not enter RxDB replication or CSV library exports. Back up the
 SQLite database to preserve connections, calendar token hashes, and delivery
 history. Stored source credentials and Apprise destinations are hidden in API
 reads and the Settings page; they are plaintext in SQLite, so protect backups.
@@ -15,7 +15,7 @@ their own shelf in a separate, never-replicated browser database
 the calendar (release dates only), and recommendations, or load a demo shelf
 whose card metadata ships with the client (`features/demo/`), so it costs no
 catalog quota. Guest card refreshes only fetch missing or week-old cards, ten
-at most per pass. Logging out hides the owner's library and stops
+at most per pass. Logging out hides the user's library and stops
 replication; its data stays on the device for offline use after signing in
 again. Guest items never reach the server.
 
@@ -132,7 +132,8 @@ every release that passed during downtime. Keep Tsundo running for reminders.
 
 Expand a source under Settings → Import sources, save its connection, and use
 “Import now”. Jobs run on the server, so closing the browser does not cancel
-them. Only one import runs at a time. Last run counts, warnings, and errors
+them. Only one import runs at a time; others, including
+other users', wait in the order they were started and show as running meanwhile. Last run counts, warnings, and errors
 appear in Settings. Disconnect removes saved credentials and the schedule,
 keeping imported library items.
 

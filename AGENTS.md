@@ -8,8 +8,9 @@ rather than a generic watchlist. It tracks **games (IGDB), movies + TV
 shows (TMDB), and books (Goodreads via its internal endpoints,
 Grimmory-style)**. Local-first: the client writes to an in-browser RxDB
 database that syncs to a thin server, which persists to SQLite, so the
-library works offline and stays consistent across devices. Single-user,
-single-container, self-hostable.
+library works offline and stays consistent across devices. Single-container,
+self-hostable. The server scopes everything to users, though only one
+account can be created so far.
 
 ## Architecture & Data Flow
 
@@ -63,7 +64,7 @@ packages/
         │   ├── migrations.ts  numbered Migration[] with a `migrations` bookkeeping table (append-only, never edit shipped ones)
         │   ├── sequence.ts    in-memory per-table monotonic seq counters, primed from MAX(seq) on boot
         │   └── types.ts       Kysely Database interface (snake_case tables); per-medium *MetadataTable carries both card and detail columns, detail columns NULL until first detail fetch
-        ├── auth/index.ts   single-user scrypt password + sha256-hashed bearer session tokens
+        ├── auth/   scrypt passwords + sha256-hashed bearer session tokens (index.ts); currentUserId(c) (context.ts)
         ├── igdb/           IGDB v4 API client (Twitch OAuth2, self-throttle, 401-retry-once); CARD_FIELDS/DETAIL_FIELDS query splitting, best-effort time-to-beat
         ├── tmdb/           TMDB v3 client (static Bearer TMDB_TOKEN, ~100ms self-throttle, 429-retry-once); movie/tv search + card/detail fetches, per-season episode fetches
         ├── goodreads/      Goodreads client (autocomplete search JSON; book data parsed from the public book page's `__NEXT_DATA__` Apollo cache, falling back to internal AppSync GraphQL getBookPageData with a browser User-Agent; 10-min cool-down per route after an AWS WAF challenge; ~1s+jitter throttle; GOODREADS_APPSYNC_KEY / GOODREADS_USER_AGENT env overrides)
@@ -99,14 +100,34 @@ assumedMasterState}`); server validates with zod (`coll.parse`), diffs the
   upserts (assigning the next `seq`) or returns the real master as a
   conflict for the client to reconcile (`sync/push.ts`).
 - **stream** — SSE (`hono/streaming` `streamSSE`) fed by an in-process
-  `EventEmitter`, namespaced by collection name (`sync/stream.ts`); a
-  successful push calls `emitChange()` so other tabs/devices update live.
+  `EventEmitter`, namespaced by collection and user (`sync/stream.ts`); every
+  writer calls `emitChanges()`, which splits a batch into one event per user,
+  so a user's other tabs/devices update live and nobody else's do.
   Single-container/single-process — no external broker.
+- **Users** — the wire protocol knows nothing of users: ids stay
+  `${mediaType}:${sourceId}` and the session decides whose copy is meant.
+  `library_items` is keyed `(user_id, id)`. `seq` is one counter, and the
+  write lock one queue, across all users, so a user's own seqs have gaps.
 - **Conflict resolution** — deterministic LWW (`shared/src/conflict.ts`):
   newer `updatedAt` wins → tie prefers the deleted doc → stable
   JSON-key-sorted comparison as a final tiebreak. Deletes are soft
   (`_deleted: true`) and still bump `updatedAt` so LWW sees them as a later
   write.
+
+### Users
+
+`users.id` is opaque and permanent (`owner` for an account that predates
+migration 31, random otherwise); usernames change and are unique by
+`username_key`. The first account is made by `/api/auth/setup` and is an admin;
+`is_admin` is reported but gates nothing. The auth middleware sets `user` on the
+Hono context, and handlers read it with `currentUserId(c)`, which answers 401
+when a route was mounted outside the gate. Everything a user owns has a
+`user_id` in its primary key, with no default, and helpers take `userId` as a
+required argument. Feed tokens resolve to their user first and read only that
+user. Catalog caches are shared, and workers look each title up once however
+many users own it. `server/src/isolation.test.ts` drives the real app as two
+users holding the same item ids; its route list fails until a new route is
+placed there, so add the matching isolation check with it.
 
 ### Metadata: card/detail tiers and the offline card caches
 
@@ -305,7 +326,7 @@ headers link to the matching group list ("See all").
 - `packages/server/src/db` — Kysely + better-sqlite3, numbered migrations, seq counters.
 - `packages/server/src/{igdb,tmdb,goodreads,justwatch}` — external API clients (throttling, retries, card/detail field handling per source).
 - `packages/server/src/{games,movies,tv,books}` — cache-first metadata endpoints per medium; row↔DTO mappers and upsert helpers live in each `routes.ts`.
-- `packages/server/src/auth` — single-user password/session auth.
+- `packages/server/src/auth` — per-user password/session auth.
 - `scripts/` — dev-only Node scripts (`seed.mjs`, `screenshot.mjs`, `demo-fixture.mjs`) that drive a _running_ dev instance; not part of the build.
 
 ## Development Commands
@@ -318,7 +339,7 @@ Run from the repo root (pnpm workspaces + Turbo):
 - `pnpm test` — Vitest. Real tests live in `packages/shared` (contract/validation/conflict) and `packages/server` (`igdb/rank.test.ts`); all packages run `vitest run` and fail for an empty suite.
 - `pnpm lint` — ESLint across all three packages (TypeScript recommended rules and React hook checks), with zero warnings allowed.
 - `pnpm format` — Prettier across supported repository files; `pnpm format:check` verifies formatting in CI. Uses Prettier defaults and `.prettierignore`.
-- `pnpm seed` (`scripts/seed.mjs`) — claims the owner password (`admin`, the dev convention) against a running server, resolves a mix of real games, movies, TV shows, and books through the server's own per-medium search routes (so seeded items get real cover art), then pushes them through `/api/sync/library_items/push` (the TV seed includes a few `watchedEpisodes`). Card metadata is _not_ pre-warmed by seeding — the client populates its local caches on first `Library.tsx` mount; the very first book/movie cards can take a couple of seconds to appear while the server fetches upstream. Idempotent: re-running skips ids already present. Needs the server up (`pnpm dev`) plus `IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET` and `TMDB_TOKEN` set; targets `http://localhost:$SERVER_PORT` (default 3001) unless `TSUNDO_SERVER_URL` is set; `TSUNDO_PASSWORD` overrides the claimed/expected password.
+- `pnpm seed` (`scripts/seed.mjs`) — claims the first account (password `admin`, the dev convention) against a running server, resolves a mix of real games, movies, TV shows, and books through the server's own per-medium search routes (so seeded items get real cover art), then pushes them through `/api/sync/library_items/push` (the TV seed includes a few `watchedEpisodes`). Card metadata is _not_ pre-warmed by seeding — the client populates its local caches on first `Library.tsx` mount; the very first book/movie cards can take a couple of seconds to appear while the server fetches upstream. Idempotent: re-running skips ids already present. Needs the server up (`pnpm dev`) plus `IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET` and `TMDB_TOKEN` set; targets `http://localhost:$SERVER_PORT` (default 3001) unless `TSUNDO_SERVER_URL` is set; `TSUNDO_PASSWORD` overrides the claimed/expected password.
 - `pnpm screenshot [path] [route]` (`scripts/screenshot.mjs`) — opens the client in headless Chromium (Playwright), signs in if needed, waits for the library grid (or empty state) to settle, optionally navigates to `route` (e.g. `/lists/dropped?type=game`), and saves a PNG (default `scripts/screenshot.png`). Needs the client up too; targets `http://localhost:$CLIENT_PORT` (default 5173) unless `TSUNDO_CLIENT_URL` is set; `TSUNDO_PASSWORD` overrides the expected password.
 
 Typical flow for a task that needs to look at the UI: `pnpm dev` in the
@@ -374,7 +395,7 @@ Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|type
 ## Testing & QA
 
 - **Framework:** Vitest, hoisted once as a root devDependency, invoked per-package as `vitest run`. No `vitest.config.*` anywhere — defaults pick up colocated `*.test.ts` files.
-- **Coverage today:** `packages/shared` — `conflict.test.ts` (LWW resolution + equality), `validation.test.ts` (zod bounds/regex/enum checks incl. mediaType/watchedEpisodes), `contract.test.ts` (zod ↔ RxDB schema field alignment + migration strategies, the shared-contract guardrail); `packages/server` — `igdb/rank.test.ts`. Client tests cover CSV import, calendar helpers, library sorting/progress, auth races, card-cache lifecycle, and recommendation ranking. Empty suites fail.
+- **Coverage today:** `packages/shared` — `conflict.test.ts` (LWW resolution + equality), `validation.test.ts` (zod bounds/regex/enum checks incl. mediaType/watchedEpisodes), `contract.test.ts` (zod ↔ RxDB schema field alignment + migration strategies, the shared-contract guardrail); `packages/server` — `isolation.test.ts` (two users against every user-scoped route, feed, stream and worker), `db/migrations.test.ts` (upgrading a populated database), plus colocated suites per area. Client tests cover CSV import, calendar helpers, library sorting/progress, auth races, card-cache lifecycle, and recommendation ranking. Empty suites fail.
 - **Running tests:** `pnpm test` (all packages via Turbo) or `pnpm --filter @tsundo/shared test` for just shared.
 - **Manual/visual verification:** for client-visible changes, prefer the `pnpm seed` + `pnpm screenshot` flow over writing new tests from scratch — it exercises the real auth + sync + IGDB path against a running dev instance and is the fastest way to confirm a UI change actually rendered.
 - When adding tests for new shared-contract fields, follow the existing pattern: extend `validation.test.ts` for the zod boundary, `contract.test.ts` for schema/zod alignment, and `conflict.test.ts` if the field affects conflict resolution.
@@ -386,10 +407,11 @@ the token-gated public logbook feed (`server/src/logbook/`, any-origin CORS on `
 Apprise reminders, scheduled Trakt/BookOrbit/Steam imports, and recommendations.
 Integration state is server-only (`calendar_subscription`, `logbook_feed`, `notification_settings`,
 `notification_deliveries`, `import_connections`, `import_book_links`,
-`import_settings`, `import_items`); it never
-enters RxDB replication. Every import source implements `ImportAdapter` (`server/src/imports/types.ts`,
-registry in `sources.ts`); an `ImportPolicy` (`shared/src/imports.ts`, global
-default or per-source override) filters entries by bucket, add/update, status
+`import_settings`, `import_items`); each table is
+keyed by user, and it never enters RxDB replication. Imports queue first-in, first-out across users and
+sources, one at a time (`imports/service.ts`); a user's source holds at most one place. Every import source implements `ImportAdapter` (`server/src/imports/types.ts`,
+registry in `sources.ts`); an `ImportPolicy` (`shared/src/imports.ts`, the user's
+default or a per-source override) filters entries by bucket, add/update, status
 changes, since day, and media type. BookOrbit imports use its official API with a user API
 key and match books to Goodreads in `server/src/imports/bookLinks.ts`, preferring
 BookOrbit's own Goodreads ID mapped to the work's best edition.
