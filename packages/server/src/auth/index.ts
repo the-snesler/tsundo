@@ -1,26 +1,32 @@
-import { DEFAULT_LIBRARY_THEME, type AuthUser } from "@tsundo/shared";
+import {
+  credentialsProblem,
+  DEFAULT_LIBRARY_THEME,
+  PASSWORD_MAX_LENGTH,
+  passwordProblem,
+  USERNAME_PATTERN,
+  USERNAME_RULE,
+  type AuthUser,
+} from "@tsundo/shared";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { sql, type Kysely } from "kysely";
-import {
-  createHash,
-  randomBytes,
-  scrypt as scryptCallback,
-  type ScryptOptions,
-  timingSafeEqual,
-} from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { db as defaultDb } from "../db/index.js";
 import type { Database } from "../db/types.js";
 import { createRateLimit, isPublicCatalogRequest } from "../security.js";
+import { usernameKey } from "./accounts.js";
+import { hashPassword, verifyPassword } from "./passwords.js";
 
 const TOKEN_BYTES = 32;
-const SCRYPT_KEYLEN = 64;
-const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 } as const;
+
+const USERNAME_TAKEN = "That username is already taken.";
 
 export interface AuthStatus {
   setupRequired: boolean;
   authenticated: boolean;
   /** Null when not authenticated. */
   user: AuthUser | null;
+  /** Whether anyone may sign up. The first account is made by setup either way. */
+  registrationOpen: boolean;
 }
 
 export interface AuthTokenResponse {
@@ -47,12 +53,22 @@ interface SessionMeta {
   userAgent: string | null;
 }
 
+/** Reads `REGISTRATION`: anything but closed (the default) or open is a mistake. */
+export function parseRegistration(value: string | undefined): boolean {
+  if (!value || value === "closed") return false;
+  if (value === "open") return true;
+  throw new Error(
+    `REGISTRATION must be "closed" or "open", not ${JSON.stringify(value)}`,
+  );
+}
+
 export function registerAuthRoutes(
   app: Hono,
   database: Kysely<Database> = defaultDb,
-  options: { trustProxy?: boolean } = {},
+  options: { trustProxy?: boolean; registrationOpen?: boolean } = {},
 ): void {
-  for (const path of ["login", "setup", "password", "username"]) {
+  const registrationOpen = options.registrationOpen ?? false;
+  for (const path of ["login", "setup", "signup", "password", "username"]) {
     const checkLimit = createRateLimit({
       limit: 5,
       trustProxy: options.trustProxy,
@@ -67,8 +83,13 @@ export function registerAuthRoutes(
   app.get("/api/auth/status", async (c) => {
     const token = readToken(c);
     const setupRequired = !(await hasUsers(database));
-    const user = token ? await validateSession(database, token) : null;
-    return c.json<AuthStatus>({ setupRequired, authenticated: !!user, user });
+    const user = token ? await sessionUser(database, token) : null;
+    return c.json<AuthStatus>({
+      setupRequired,
+      authenticated: !!user,
+      user,
+      registrationOpen,
+    });
   });
 
   app.post("/api/auth/setup", async (c) => {
@@ -79,12 +100,42 @@ export function registerAuthRoutes(
     if (await hasUsers(database)) {
       return c.json({ error: "setup is already complete" }, 409);
     }
+    const problem = credentialsProblem(
+      credentials.username,
+      credentials.password,
+    );
+    if (problem) return c.json({ error: problem }, 400);
     const user = await createFirstUser(
       database,
       credentials.username,
       credentials.password,
     );
     if (!user) return c.json({ error: "setup is already complete" }, 409);
+    const token = await createSession(database, user.id, metaFromContext(c));
+    return c.json<AuthTokenResponse>({ token, user }, 201);
+  });
+
+  app.post("/api/auth/signup", async (c) => {
+    if (!registrationOpen)
+      return c.json({ error: "Sign-up is closed on this server." }, 403);
+    // The first account is the admin, which only setup creates.
+    if (!(await hasUsers(database)))
+      return c.json({ error: "Set up the first account instead." }, 409);
+    const credentials = await readCredentials(c);
+    if (!credentials) {
+      return c.json({ error: "username and password are required" }, 400);
+    }
+    const problem = credentialsProblem(
+      credentials.username,
+      credentials.password,
+    );
+    if (problem) return c.json({ error: problem }, 400);
+    const user = await createUser(
+      database,
+      credentials.username,
+      credentials.password,
+    );
+    if (!user) return c.json({ error: USERNAME_TAKEN }, 409);
     const token = await createSession(database, user.id, metaFromContext(c));
     return c.json<AuthTokenResponse>({ token, user }, 201);
   });
@@ -113,7 +164,7 @@ export function registerAuthRoutes(
 
   app.post("/api/auth/password", async (c) => {
     const token = readToken(c);
-    const user = token ? await validateSession(database, token) : null;
+    const user = token ? await sessionUser(database, token) : null;
     if (!user) return c.json({ error: "unauthorized" }, 401);
 
     const body = await c.req.json<ChangePasswordBody>().catch(() => null);
@@ -127,6 +178,8 @@ export function registerAuthRoutes(
         400,
       );
     }
+    const problem = passwordProblem(newPassword);
+    if (problem) return c.json({ error: problem }, 400);
 
     if (!(await checkPassword(database, user.id, currentPassword)))
       return c.json({ error: "invalid password" }, 403);
@@ -148,25 +201,22 @@ export function registerAuthRoutes(
 
   app.post("/api/auth/username", async (c) => {
     const token = readToken(c);
-    const user = token ? await validateSession(database, token) : null;
+    const user = token ? await sessionUser(database, token) : null;
     if (!user) return c.json({ error: "unauthorized" }, 401);
 
     const body = await c.req.json<ChangeUsernameBody>().catch(() => null);
     const currentPassword =
       typeof body?.currentPassword === "string" ? body.currentPassword : "";
     const newUsername =
-      typeof body?.newUsername === "string"
-        ? normalizeUsername(body.newUsername)
-        : null;
+      typeof body?.newUsername === "string" ? body.newUsername.trim() : "";
     if (!currentPassword || !newUsername) {
       return c.json(
-        {
-          error:
-            "currentPassword and a 1-64 character newUsername are required",
-        },
+        { error: "currentPassword and newUsername are required" },
         400,
       );
     }
+    if (!USERNAME_PATTERN.test(newUsername))
+      return c.json({ error: USERNAME_RULE }, 400);
 
     if (!(await checkPassword(database, user.id, currentPassword)))
       return c.json({ error: "invalid password" }, 403);
@@ -182,7 +232,7 @@ export function registerAuthRoutes(
         .execute();
     } catch (err) {
       if (isUniqueConstraintError(err))
-        return c.json({ error: "username is already taken" }, 409);
+        return c.json({ error: USERNAME_TAKEN }, 409);
       throw err;
     }
     const nextToken = await replaceSessions(
@@ -216,9 +266,10 @@ export function createAuthMiddleware(
       isPublicCatalogRequest(c.req.method, c.req.path)
     ) {
       if (token) {
-        const user = await validateSession(database, token);
-        if (!user) return c.json({ error: "unauthorized" }, 401);
-        c.set("user", user);
+        const session = await validateSession(database, token);
+        if (!session) return c.json({ error: "unauthorized" }, 401);
+        c.set("user", session.user);
+        c.set("sessionId", session.id);
         return next();
       }
 
@@ -257,9 +308,10 @@ export function createAuthMiddleware(
     }
     if (!token) return c.json({ error: "unauthorized" }, 401);
 
-    const user = await validateSession(database, token);
-    if (!user) return c.json({ error: "unauthorized" }, 401);
-    c.set("user", user);
+    const session = await validateSession(database, token);
+    if (!session) return c.json({ error: "unauthorized" }, 401);
+    c.set("user", session.user);
+    c.set("sessionId", session.id);
 
     return next();
   };
@@ -297,6 +349,38 @@ async function createFirstUser(
     WHERE NOT EXISTS (SELECT 1 FROM users)`.execute(database);
   return Number(result.numAffectedRows) === 1
     ? { id, username, isAdmin: true }
+    : null;
+}
+
+/**
+ * Creates an ordinary account, or returns null when the name is taken. The
+ * unique username_key decides, so of two racing sign-ups exactly one wins.
+ */
+async function createUser(
+  database: Kysely<Database>,
+  username: string,
+  password: string,
+): Promise<AuthUser | null> {
+  const id = randomBytes(16).toString("hex");
+  const now = Date.now();
+  const result = await database
+    .insertInto("users")
+    .values({
+      id,
+      username,
+      username_key: usernameKey(username),
+      password_hash: await hashPassword(password),
+      is_admin: 0,
+      library_theme: DEFAULT_LIBRARY_THEME,
+      show_progress_bars: 0,
+      separate_wishlist: 0,
+      created_at: now,
+      updated_at: now,
+    })
+    .onConflict((oc) => oc.column("username_key").doNothing())
+    .executeTakeFirst();
+  return Number(result.numInsertedOrUpdatedRows) === 1
+    ? { id, username, isAdmin: false }
     : null;
 }
 
@@ -376,11 +460,18 @@ async function hasUsers(database: Kysely<Database>): Promise<boolean> {
   return !!row;
 }
 
-/** The user an active session belongs to, or null. */
-async function validateSession(
+async function sessionUser(
   database: Kysely<Database>,
   token: string,
 ): Promise<AuthUser | null> {
+  return (await validateSession(database, token))?.user ?? null;
+}
+
+/** An active session and the user it belongs to, or null. */
+async function validateSession(
+  database: Kysely<Database>,
+  token: string,
+): Promise<{ id: string; user: AuthUser } | null> {
   const session = await database
     .selectFrom("auth_sessions")
     .innerJoin("users", "users.id", "auth_sessions.user_id")
@@ -400,7 +491,26 @@ async function validateSession(
     .set({ last_seen_at: Date.now() })
     .where("id", "=", session.session_id)
     .execute();
-  return toAuthUser(session);
+  return { id: session.session_id, user: toAuthUser(session) };
+}
+
+/**
+ * Whether a session that was valid earlier still is. Long-lived responses ask
+ * again before sending more: the session may have been revoked, or the user
+ * deleted, by another request or by the CLI in another process.
+ */
+export async function isSessionActive(
+  sessionId: string,
+  database: Kysely<Database> = defaultDb,
+): Promise<boolean> {
+  const row = await database
+    .selectFrom("auth_sessions")
+    .innerJoin("users", "users.id", "auth_sessions.user_id")
+    .select("auth_sessions.id")
+    .where("auth_sessions.id", "=", sessionId)
+    .where("auth_sessions.revoked_at", "is", null)
+    .executeTakeFirst();
+  return !!row;
 }
 
 function toAuthUser(row: {
@@ -423,48 +533,6 @@ async function revokeSession(
     .execute();
 }
 
-async function hashPassword(password: string): Promise<string> {
-  const salt = randomBytes(16).toString("base64url");
-  const derived = await deriveKey(password, salt, SCRYPT_KEYLEN, SCRYPT_PARAMS);
-  return [
-    "scrypt",
-    SCRYPT_PARAMS.N,
-    SCRYPT_PARAMS.r,
-    SCRYPT_PARAMS.p,
-    salt,
-    derived.toString("base64url"),
-  ].join("$");
-}
-
-async function verifyPassword(
-  password: string,
-  stored: string,
-): Promise<boolean> {
-  const [kind, n, r, p, salt, hash] = stored.split("$");
-  if (kind !== "scrypt" || !n || !r || !p || !salt || !hash) return false;
-  const expected = Buffer.from(hash, "base64url");
-  const actual = await deriveKey(password, salt, expected.length, {
-    N: Number(n),
-    r: Number(r),
-    p: Number(p),
-  });
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
-
-function deriveKey(
-  password: string,
-  salt: string,
-  keylen: number,
-  options: ScryptOptions,
-): Promise<Buffer> {
-  const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
-  scryptCallback(password, salt, keylen, options, (err, derivedKey) => {
-    if (err) reject(err);
-    else resolve(derivedKey);
-  });
-  return promise;
-}
-
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -485,7 +553,8 @@ async function readCredentials(c: Context): Promise<{
       ? normalizeUsername(body.username)
       : null;
   const password =
-    typeof body?.password === "string" && body.password.length <= 1024
+    typeof body?.password === "string" &&
+    body.password.length <= PASSWORD_MAX_LENGTH
       ? body.password
       : "";
   return username && password ? { username, password } : null;
@@ -494,10 +563,6 @@ async function readCredentials(c: Context): Promise<{
 function normalizeUsername(username: string): string | null {
   const trimmed = username.trim();
   return trimmed.length > 0 && trimmed.length <= 64 ? trimmed : null;
-}
-
-function usernameKey(username: string): string {
-  return username.toLowerCase();
 }
 
 function metaFromContext(c: Context): SessionMeta {
