@@ -50,17 +50,15 @@ const open = new Map<UserScope, Promise<TsundoDatabase>>();
  * exposes a library, and nobody's items can reach another's account.
  *
  * Memoized per scope: RxDB throws if a database of the same name is created
- * twice. Only one user's is open at a time, because RxDB allows 16 collections
- * at once and each database has five; opening another user's closes the last.
+ * twice. Opening one closes any other user's, for two reasons: RxDB allows 16
+ * collections at once and each database has five; and only one tab syncs a
+ * database, so a tab that has signed out must not keep that role from others.
  */
 export function getDatabase(scope: UserScope): Promise<TsundoDatabase> {
   const existing = open.get(scope);
   if (existing) return existing;
 
-  const others =
-    scope === GUEST_SCOPE
-      ? []
-      : [...open].filter(([other]) => other !== GUEST_SCOPE);
+  const others = [...open].filter(([other]) => other !== GUEST_SCOPE);
   for (const [other] of others) open.delete(other);
   const promise = (async () => {
     for (const [, other] of others)
