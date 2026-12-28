@@ -401,13 +401,28 @@ describe("BookOrbit API adapter", () => {
     ...extra,
   });
 
+  /** Shaped like a `GET /api/v1/books/{id}/sessions` item. */
+  const session = (
+    startedAt: string,
+    endedAt: string,
+    endProgress: number | null,
+    attemptId: number | null,
+  ) => ({ startedAt, endedAt, endProgress, attemptId, sessionType: "read" });
+
   function setup(
     pages: unknown[][],
     matches: Record<string, BookMatch | Error>,
     {
       details = {},
       history = [],
-    }: { details?: Record<string, unknown>; history?: unknown[] } = {},
+      sessions = {},
+      timezone,
+    }: {
+      details?: Record<string, unknown>;
+      history?: unknown[];
+      sessions?: Record<string, ReturnType<typeof session>[]>;
+      timezone?: string;
+    } = {},
   ) {
     const request: SourceDependencies["request"] = vi.fn(async (url, init) => {
       const headers = new Headers(init?.headers);
@@ -415,7 +430,19 @@ describe("BookOrbit API adapter", () => {
       expect(headers.get("x-auth-key")).toBeNull();
       const path = new URL(String(url));
       if (path.pathname === "/api/v1/auth/me")
-        return response({ id: 1, username: "reader" });
+        return response({ id: 1, username: "reader", settings: { timezone } });
+      const sessionsOf = /^\/api\/v1\/books\/(\d+)\/sessions$/.exec(
+        path.pathname,
+      )?.[1];
+      if (sessionsOf) {
+        const from = path.searchParams.get("dateFrom")!;
+        const to = path.searchParams.get("dateTo")!;
+        return response({
+          items: (sessions[sessionsOf] ?? []).filter(
+            ({ startedAt }) => startedAt >= from && startedAt <= to,
+          ),
+        });
+      }
       if (path.pathname === "/api/v1/reading-history") {
         const offset = Number(path.searchParams.get("offset"));
         const limit = Number(path.searchParams.get("limit"));
@@ -553,10 +580,122 @@ describe("BookOrbit API adapter", () => {
     ).toEqual([
       "/api/v1/auth/me",
       "/api/v1/reading-history",
-      // Details only for the books matched afresh.
+      // Details only for the books matched afresh, sessions only per finish.
       "/api/v1/books/1",
+      "/api/v1/books/1/sessions",
+      "/api/v1/books/1/sessions",
       "/api/v1/books/2",
+      "/api/v1/books/3/sessions",
     ]);
+  });
+
+  describe("finish times", () => {
+    const completions = async (
+      history: unknown[],
+      sessions: ReturnType<typeof session>[],
+      timezone?: string,
+    ) => {
+      const { request, books } = setup(
+        [[card(1, { readStatus: readStatus("read") })]],
+        { "1": { goodreadsId: 11, method: "manual" } },
+        { history, sessions: { "1": sessions }, timezone },
+      );
+      const data = await fetchSource("bookorbit", config, {
+        request,
+        steamId: vi.fn(),
+        books,
+      });
+      return data.items[0].completions;
+    };
+
+    it("uses the session that reached the end, even when linked to no read", async () => {
+      expect(
+        await completions(
+          [read(1, { id: 183, endedOn: "2026-12-28" })],
+          [
+            // Reopened after finishing.
+            session(
+              "2026-12-28T20:00:00.000Z",
+              "2026-12-28T20:01:00.000Z",
+              100,
+              null,
+            ),
+            session(
+              "2026-12-28T06:42:11.000Z",
+              "2026-12-28T06:52:11.000Z",
+              100,
+              null,
+            ),
+            session(
+              "2026-12-28T06:40:08.000Z",
+              "2026-12-28T06:41:08.000Z",
+              84,
+              183,
+            ),
+          ],
+        ),
+      ).toEqual(["2026-12-28T06:52:11.000Z"]);
+    });
+
+    it("uses the day's last session for a book marked read before 100%", async () => {
+      expect(
+        await completions(
+          [read(1, { id: 172, endedOn: "2026-12-24" })],
+          [
+            session(
+              "2026-12-24T19:33:55.000Z",
+              "2026-12-24T20:28:29.000Z",
+              63,
+              172,
+            ),
+            session(
+              "2026-12-24T05:55:55.000Z",
+              "2026-12-24T06:10:59.000Z",
+              58,
+              172,
+            ),
+            // Another read's session.
+            session(
+              "2026-12-24T21:00:00.000Z",
+              "2026-12-24T21:10:00.000Z",
+              5,
+              999,
+            ),
+          ],
+        ),
+      ).toEqual(["2026-12-24T20:28:29.000Z"]);
+    });
+
+    it("keeps the bare day when no session ended on it", async () => {
+      expect(
+        await completions(
+          [read(1, { id: 5, endedOn: "2026-12-24" })],
+          [
+            session(
+              "2026-12-23T20:00:00.000Z",
+              "2026-12-23T21:00:00.000Z",
+              97,
+              5,
+            ),
+          ],
+        ),
+      ).toEqual(["2026-12-24"]);
+    });
+
+    it("matches sessions to the day in the BookOrbit account's time zone", async () => {
+      const history = [read(1, { id: 5, endedOn: "2026-12-24" })];
+      const sessions = [
+        session("2026-12-25T04:00:00.000Z", "2026-12-25T05:00:00.000Z", 100, 5),
+      ];
+      expect(
+        await completions(history, sessions, "America/Los_Angeles"),
+      ).toEqual(["2026-12-25T05:00:00.000Z"]);
+      // Unset or unknown zones are UTC, as in BookOrbit.
+      expect(await completions(history, sessions)).toEqual(["2026-12-24"]);
+      expect(await completions(history, sessions, "Nowhere/Else")).toEqual([
+        "2026-12-24",
+      ]);
+    });
   });
 
   it("leaves out finish days of reads marked by hand without sessions", async () => {
