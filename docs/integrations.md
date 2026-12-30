@@ -411,6 +411,11 @@ Each run reads:
   was set up, so they import as read without a date. An abandoned past
   attempt does not change a book's status, which always comes from the book
   itself.
+- `GET /api/v1/books/{id}/sessions`, once per finish day of each imported
+  book, for the time of the finish: the end of the session that reached 100%,
+  or of that day's last session for a book marked read earlier. A read with no
+  session ending on its finish day (closed or redated by hand) keeps the bare
+  day. Days are compared in the BookOrbit account's time zone, UTC if unset.
 - `GET /api/v1/books/{id}`, only for a book with no saved Goodreads match, for
   BookOrbit's Goodreads ID and ISBN.
 
@@ -446,7 +451,9 @@ BookOrbit progress moves Tsundo books forward as described under “What to
 import”: a wishlisted or backlogged book becomes reading or read, and a
 reading or paused book becomes read. Dropped and read books are never changed,
 and percent progress only increases. Completion dates are merged with the ones
-already in Tsundo.
+already in Tsundo: a finish time replaces a matching bare day from an earlier
+import or a manual log, and a time within 24 hours of one already on the book
+counts as the same finish and is left out.
 
 Earlier versions connected with a web bearer token, then with KOReader sync
 credentials. Upgrading clears the old credential and pauses the schedule until

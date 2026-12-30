@@ -113,6 +113,24 @@ describe("additive import merge", () => {
     expect(mergeCompletions([instant], ["2026-11-21"])).toEqual([instant]);
     expect(mergeCompletions([instant], [instant])).toEqual([instant]);
   });
+  it("keeps one finish when a book's imported time differs from the logged one", () => {
+    const book = {
+      mediaType: "book" as const,
+      sourceId: "7",
+      status: "finished" as const,
+    };
+    const logged = "2026-12-28T06:55:00.000Z";
+    const current = mergeImportedItem(
+      { ...book, completions: [logged] },
+      null,
+      100,
+    )!;
+    const merge = (completions: string[]) =>
+      mergeImportedItem({ ...book, completions }, current, 200);
+    expect(merge(["2026-12-28T06:52:11.000Z"])).toBeNull();
+    const reread = "2027-02-01T20:00:00.000Z";
+    expect(merge([reread])?.completions).toEqual([logged, reread]);
+  });
   it("fills unknown or day-only episode watches with source instants", () => {
     const show = {
       mediaType: "tv" as const,
