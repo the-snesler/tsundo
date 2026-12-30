@@ -1,16 +1,32 @@
 import {
   LIBRARY_THEMES,
+  type AccountInfo,
   type LibraryTheme,
   type UserSettings,
 } from "@tsundo/shared";
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { useOutletContext } from "react-router";
 import IconDownload from "~icons/tabler/download";
 import IconUpload from "~icons/tabler/upload";
 import type { AppOutletContext } from "../../App";
-import { AuthRequestError, changePassword, changeUsername } from "../../auth";
+import {
+  AuthRequestError,
+  changePassword,
+  changeUsername,
+  finishSsoLink,
+  getAccount,
+  startSso,
+  unlinkSso,
+} from "../../auth";
 import { refreshCardCaches } from "../../db/refreshCards";
 import { updatePreferences } from "../../settings";
+import { takeSsoReturn } from "../../ssoReturn";
 import {
   CalendarSubscriptionSection,
   LogbookFeedSection,
@@ -253,9 +269,7 @@ export default function Settings() {
       <ReleaseNotificationsSection />
 
       <SettingsSection title="Account">
-        <UsernameForm settings={settings} setSettings={setSettings} />
-        <div className="my-6 border-t border-divider" />
-        <PasswordForm />
+        <AccountForms settings={settings} setSettings={setSettings} />
       </SettingsSection>
     </div>
   );
@@ -269,10 +283,165 @@ function credentialError(error: unknown): string {
     : error.message;
 }
 
-function UsernameForm({
+/** Outcome of linking or unlinking single sign-on. */
+interface SsoResult {
+  message?: string;
+  error?: string;
+}
+
+function AccountForms({
   settings,
   setSettings,
 }: {
+  settings: UserSettings;
+  setSettings: AppOutletContext["setSettings"];
+}) {
+  const [account, setAccount] = useState<AccountInfo | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [ssoResult, setSsoResult] = useState<SsoResult>({});
+
+  async function load() {
+    try {
+      setAccount(await getAccount());
+    } catch {
+      setFailed(true);
+    }
+  }
+
+  useEffect(() => {
+    void (async () => {
+      const returned = takeSsoReturn("link");
+      if (returned)
+        try {
+          await finishSsoLink(returned);
+          setSsoResult({ message: "Linked. You can log in with it now." });
+        } catch (error) {
+          setSsoResult({ error: credentialError(error) });
+        }
+      await load();
+    })();
+  }, []);
+
+  if (!account)
+    return (
+      <p className="text-sm text-muted">
+        {failed
+          ? "Could not load your account. Refresh to try again."
+          : "Loading…"}
+      </p>
+    );
+  const divider = <div className="my-6 border-t border-divider" />;
+  return (
+    <>
+      <UsernameForm
+        settings={settings}
+        setSettings={setSettings}
+        hasPassword={account.hasPassword}
+      />
+      {divider}
+      <PasswordForm
+        hasPassword={account.hasPassword}
+        onChanged={() => void load()}
+      />
+      {account.sso && (
+        <>
+          {divider}
+          <SsoForm
+            sso={account.sso}
+            hasPassword={account.hasPassword}
+            result={ssoResult}
+            setResult={setSsoResult}
+            onChanged={load}
+          />
+        </>
+      )}
+    </>
+  );
+}
+
+function SsoForm({
+  sso: { label, linked, email },
+  hasPassword,
+  result,
+  setResult,
+  onChanged,
+}: {
+  sso: NonNullable<AccountInfo["sso"]>;
+  hasPassword: boolean;
+  result: SsoResult;
+  setResult: (result: SsoResult) => void;
+  onChanged: () => Promise<void>;
+}) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const needsPassword = !linked && hasPassword;
+  const form = useRef<HTMLFormElement>(null);
+
+  // Back from the provider, the page would open far above the outcome.
+  useEffect(() => {
+    if (result.message || result.error)
+      form.current?.scrollIntoView({ block: "center" });
+  }, [result]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setResult({});
+    try {
+      if (linked) {
+        await unlinkSso();
+        await onChanged();
+        setResult({ message: "Unlinked." });
+      } else await startSso("link", password);
+    } catch (error) {
+      setResult({ error: credentialError(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form ref={form} onSubmit={(event) => void submit(event)}>
+      <h3 className="text-sm font-medium text-ink">Single sign-on</h3>
+      <p className="mt-1 text-sm break-words text-muted">
+        {!linked
+          ? `Link your ${label} login to use it as well as your password.`
+          : `Linked to ${label}${email ? ` as ${email}` : ""}. ${
+              hasPassword
+                ? "You can log in with it or with your password."
+                : "It is your only way to log in. Set a password to be able to unlink it."
+            }`}
+      </p>
+      {needsPassword && (
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <Field label="Current password">
+            <input
+              type="password"
+              value={password}
+              autoComplete="current-password"
+              onChange={(event) => setPassword(event.target.value)}
+              className={inputClass}
+            />
+          </Field>
+        </div>
+      )}
+      <SubmitRow
+        busy={busy}
+        disabled={(linked && !hasPassword) || (needsPassword && !password)}
+        label={linked ? `Unlink ${label}` : `Link ${label}`}
+        message={result.message ?? null}
+        error={result.error ?? null}
+      />
+    </form>
+  );
+}
+
+function UsernameForm({
+  settings,
+  setSettings,
+  hasPassword,
+}: {
+  hasPassword: boolean;
   settings: UserSettings;
   setSettings: AppOutletContext["setSettings"];
 }) {
@@ -314,19 +483,21 @@ function UsernameForm({
             className={inputClass}
           />
         </Field>
-        <Field label="Current password">
-          <input
-            type="password"
-            value={password}
-            autoComplete="current-password"
-            onChange={(event) => setPassword(event.target.value)}
-            className={inputClass}
-          />
-        </Field>
+        {hasPassword && (
+          <Field label="Current password">
+            <input
+              type="password"
+              value={password}
+              autoComplete="current-password"
+              onChange={(event) => setPassword(event.target.value)}
+              className={inputClass}
+            />
+          </Field>
+        )}
       </div>
       <SubmitRow
         busy={busy}
-        disabled={!username.trim() || !password}
+        disabled={!username.trim() || (hasPassword && !password)}
         label="Change username"
         message={message}
         error={error}
@@ -335,7 +506,14 @@ function UsernameForm({
   );
 }
 
-function PasswordForm() {
+function PasswordForm({
+  hasPassword,
+  onChanged,
+}: {
+  hasPassword: boolean;
+  onChanged: () => void;
+}) {
+  const action = hasPassword ? "Change password" : "Set a password";
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -357,7 +535,10 @@ function PasswordForm() {
       setCurrent("");
       setNext("");
       setConfirm("");
-      setMessage("Password changed. Other sessions were signed out.");
+      setMessage(
+        `Password ${hasPassword ? "changed" : "set"}. Other sessions were signed out.`,
+      );
+      onChanged();
     } catch (error) {
       setError(credentialError(error));
     } finally {
@@ -367,17 +548,19 @@ function PasswordForm() {
 
   return (
     <form onSubmit={(event) => void submit(event)}>
-      <h3 className="text-sm font-medium text-ink">Change password</h3>
+      <h3 className="text-sm font-medium text-ink">{action}</h3>
       <div className="mt-3 grid gap-3 sm:grid-cols-3">
-        <Field label="Current password">
-          <input
-            type="password"
-            value={current}
-            autoComplete="current-password"
-            onChange={(e) => setCurrent(e.target.value)}
-            className={inputClass}
-          />
-        </Field>
+        {hasPassword && (
+          <Field label="Current password">
+            <input
+              type="password"
+              value={current}
+              autoComplete="current-password"
+              onChange={(e) => setCurrent(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+        )}
         <Field label="New password">
           <input
             type="password"
@@ -399,8 +582,8 @@ function PasswordForm() {
       </div>
       <SubmitRow
         busy={busy}
-        disabled={!current || !next || !confirm}
-        label="Change password"
+        disabled={(hasPassword && !current) || !next || !confirm}
+        label={action}
         message={message}
         error={error}
       />
