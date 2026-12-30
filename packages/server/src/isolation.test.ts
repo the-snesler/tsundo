@@ -221,6 +221,7 @@ describe("route coverage", () => {
       "DELETE /api/settings/calendar",
       "GET /api/settings/logbook-feed",
       "POST /api/settings/logbook-feed",
+      "PATCH /api/settings/logbook-feed",
       "DELETE /api/settings/logbook-feed",
       "GET /api/settings/notifications",
       "PUT /api/settings/notifications",
@@ -250,6 +251,8 @@ describe("route coverage", () => {
       "GET /api/calendar/feed/:token/library.ics",
       "GET /api/public/logbook/:token",
     ];
+    // Only what a user has published, by their username.
+    const published = ["GET /api/public/profile/:username"];
     // The shared catalog and images hold nothing of any user's.
     const catalog = [
       "GET /health",
@@ -267,7 +270,7 @@ describe("route coverage", () => {
       "GET /api/tv/schedule",
     ];
     expect([...routes].sort()).toEqual(
-      [...userScoped, ...ownCredential, ...catalog].sort(),
+      [...userScoped, ...ownCredential, ...published, ...catalog].sort(),
     );
   });
 });
@@ -458,6 +461,43 @@ describe("token feeds", () => {
       expect(await json(alice, "GET", path)).toMatchObject({ enabled: true });
     },
   );
+});
+
+describe("profiles", () => {
+  it("publishes, shows and hides only the caller's own", async () => {
+    const path = "/api/settings/logbook-feed";
+    const completions = ["2026-01-01"];
+    for (const account of [alice, bob])
+      await push(
+        account,
+        item("movie:23", { title: `Film of ${account.user.id}`, completions }),
+      );
+    await json(alice, "DELETE", path);
+    await json(bob, "POST", path);
+    const profile = (name: string) =>
+      call(null, "GET", `/api/public/profile/${name}`);
+    const publicProfile = async (account: Account) =>
+      (await json<{ publicProfile: boolean }>(account, "GET", "/api/settings"))
+        .publicProfile;
+
+    expect((await profile("alice")).status).toBe(404);
+    expect(await publicProfile(alice)).toBe(false);
+    expect(await publicProfile(bob)).toBe(true);
+    const hide = { profileEnabled: false };
+    expect((await call(alice, "PATCH", path, hide)).status).toBe(409);
+
+    await json(alice, "POST", path);
+    const hers = await (await profile("alice")).text();
+    const his = await (await profile("bobby")).text();
+    expect(hers).toContain(`Film of ${alice.user.id}`);
+    expect(hers).not.toContain(`Film of ${bob.user.id}`);
+    expect(his).toContain(`Film of ${bob.user.id}`);
+    expect(his).not.toContain(`Film of ${alice.user.id}`);
+
+    await json(alice, "PATCH", path, hide);
+    expect((await profile("alice")).status).toBe(404);
+    expect((await profile("bobby")).status).toBe(200);
+  });
 });
 
 describe("imports", () => {
