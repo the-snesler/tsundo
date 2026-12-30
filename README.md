@@ -26,7 +26,9 @@ and anonymous catalog requests are rate limited.
 The first visitor sets up the first account. To let friends create their own,
 each with a separate library, set `REGISTRATION=open`; see
 [accounts](./docs/integrations.md#accounts), which also covers resetting
-passwords and deleting accounts.
+passwords and deleting accounts. They can also log in through authentik or another
+OpenID Connect provider; see
+[single sign-on](./docs/integrations.md#single-sign-on).
 
 Settings includes private iCal subscriptions, Apprise release reminders, and
 manual or scheduled imports from Trakt, BookOrbit, and Steam. See

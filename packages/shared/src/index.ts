@@ -108,6 +108,8 @@ export {
   credentialsProblem,
   passwordProblem,
 } from "./accounts.js";
+export { SSO_ERRORS, ssoErrorText } from "./sso.js";
+export type { AccountInfo, SsoChoice, SsoError, SsoStart } from "./sso.js";
 export { DEFAULT_LIBRARY_THEME, LIBRARY_THEMES } from "./settings.js";
 export type {
   LibraryTheme,

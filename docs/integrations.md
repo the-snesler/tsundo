@@ -22,7 +22,8 @@ preferences there. Signing out does not erase them, so on a computer you do not
 trust, clear the site's data as well. Guest items never reach the server.
 
 Login, setup, sign-up, and credential-change attempts are limited to five per minute
-per client address. Anonymous catalog reads share a ten-unit quota per minute:
+per client address; linking an account by password after single sign-on counts as
+a login. Anonymous catalog reads share a ten-unit quota per minute:
 search, detail and where-to-watch reads cost one, and card batches cost one per
 distinct identifier (maximum ten). A 429 response includes `Retry-After`. These in-memory quotas
 reset on server restart and are designed for Tsundo's single-process model.
@@ -59,6 +60,8 @@ docker compose exec app node dist/cli.js delete-user sam --yes
 - `reset-password` prints a new random password and signs the user out
   everywhere; they can change it in Settings. To choose it yourself, pipe it in:
   `… | docker compose exec -T app node dist/cli.js reset-password sam --password-stdin`.
+  A linked single sign-on login keeps working. If someone else may have linked
+  it, unlink it in Settings after resetting the password.
 - `delete-user` removes the account with its library, feeds, reminders and
   imports. It cannot be undone, so back up the database first. Copies already in
   that person's browsers stay there but no longer sync. After the last account
@@ -66,6 +69,86 @@ docker compose exec app node dist/cli.js delete-user sam --yes
 
 Without Docker, run `node dist/cli.js` in the server's directory with the same
 `DATA_DIR` or `DATABASE_URL` as the server.
+
+## Single sign-on
+
+People can log in through authentik or another OpenID Connect provider, next to
+their password. Set these and restart the server:
+
+| Variable                               | Value                                                                                                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PUBLIC_URL`                           | Where browsers open Tsundo, such as `https://tsundo.example.com`, without a path. With a separate `CORS_ORIGIN`, where they reach the server's `/api`. |
+| `OIDC_ISSUER`                          | The provider's issuer, exactly as it publishes it.                                                                                                     |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | From the provider.                                                                                                                                     |
+| `OIDC_LABEL`                           | Optional name for the button, "Log in with …". Default `SSO`.                                                                                          |
+
+The server does not start with only some of the required ones. It does start when
+the provider is down: password logins keep working, and the button says so until
+the provider answers again. Open Tsundo at `PUBLIC_URL`; single sign-on does not
+work at other addresses of the same server, such as its LAN IP.
+
+- The first account on an instance is always set up with a password.
+- Someone new chooses between a new account and linking the one they have, by its
+  password. **Anyone the provider lets through can create an account, also while
+  `REGISTRATION=closed`**, so restrict access there.
+- Accounts are never matched by email. Tsundo ignores `email_verified`, which
+  authentik reports as false by default since 2025.10. The email is only stored
+  and shown in Settings.
+- Settings, Account links and unlinks a login. Linking asks for the current
+  password. An account made by single sign-on
+  has no password; its owner can set one there, and must before unlinking.
+
+### authentik
+
+1. In the admin interface, open **Applications > Applications** and create an
+   application together with a provider. Name it Tsundo, with the slug `tsundo`.
+2. Choose **OAuth2/OIDC** as the provider type, and set:
+   - **Authorization flow**: the implicit consent one, unless users should confirm
+     each login.
+   - **Client type**: Confidential. Copy the client ID and secret.
+   - **Grant types**, where shown: Authorization Code. Tsundo uses no other.
+   - **Redirect URI**: strict,
+     `https://tsundo.example.com/api/auth/oidc/callback` (your `PUBLIC_URL`
+     followed by `/api/auth/oidc/callback`). For `pnpm dev`, that is
+     `http://localhost:5173/api/auth/oidc/callback`.
+   - **Signing key**: any certificate, such as the self-signed one that comes with
+     authentik. Without one, tokens are signed with HS256, which Tsundo refuses.
+   - **Scopes**: keep the defaults `openid`, `email` and `profile`.
+   - **Subject mode**: keep the default, and do not change it later. Another mode
+     makes everyone look like someone new.
+3. Restrict who may log in: bind the groups or users to the application under
+   **Policy / Group / User Bindings**. Without bindings, every authentik user has
+   access.
+4. Configure Tsundo:
+
+   ```sh
+   PUBLIC_URL=https://tsundo.example.com
+   OIDC_ISSUER=https://auth.example.com/application/o/tsundo/
+   OIDC_CLIENT_ID=…
+   OIDC_CLIENT_SECRET=…
+   OIDC_LABEL=authentik
+   ```
+
+   By default each provider has its own issuer, containing the application's slug
+   and ending in a slash. The slash matters. The provider's page shows it as
+   **OpenID Configuration Issuer**.
+
+The Tsundo server itself must be able to reach the issuer URL. When something is
+wrong, its log has a line starting with `[sso]`; a wrong issuer is answered with
+the right one.
+
+**Disabling someone in authentik, or removing their binding, blocks new logins but
+does not end their current Tsundo sessions**, nor a password they have set here.
+To shut them out at once, also run `reset-password` for them (see
+[Accounts](#accounts)) and keep the new password to yourself.
+
+### Turning it off or moving it
+
+Linked logins belong to the issuer. After removing the settings, or changing the
+issuer (also by renaming the authentik application's slug), people without a
+password cannot get in. The server names them in its log at startup, and
+`list-users` shows how each account can log in. Give them a password with
+`reset-password`; they can then link the new login in Settings.
 
 ## Calendar subscriptions
 

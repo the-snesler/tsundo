@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import type { UserSettings } from "@tsundo/shared";
+import type { SsoChoice, UserSettings } from "@tsundo/shared";
 import { Link, Navigate, Outlet, useLocation } from "react-router";
-import { getAuthStatus, logout } from "./auth";
+import {
+  AuthRequestError,
+  finishSsoLogin,
+  getAuthStatus,
+  logout,
+} from "./auth";
 import { createAuthSessionMonitor, type AuthSessionState } from "./authSession";
-import { AuthScreen } from "./AuthScreen";
+import { AuthScreen, errorMessage } from "./AuthScreen";
 import { getDatabase, type TsundoDatabase } from "./db/database";
 import { startReplication, stopReplication } from "./db/replication";
 import IconMenu2 from "~icons/tabler/menu-2";
@@ -19,6 +24,8 @@ import {
   onStoredSessionChange,
   type Session,
 } from "./session";
+import { SsoChoiceScreen } from "./SsoChoiceScreen";
+import { takeSsoReturn, type SsoReturn } from "./ssoReturn";
 import {
   cachedSettings,
   cacheSettings,
@@ -28,6 +35,11 @@ import {
 import { FIRST_USER_ID, GUEST_SCOPE, type UserScope } from "./userScope";
 
 export type AuthMode = AuthSessionState["mode"] | "login" | "signup";
+
+const SIGNED_OUT_WHILE_LINKING = new AuthRequestError(
+  403,
+  "You were signed out before the link was made. Log in and link it again in Settings.",
+);
 export type AppOutletContext = {
   db: TsundoDatabase;
   /** Whose data is shown; per-user browser storage is filed under it. */
@@ -57,6 +69,10 @@ export default function App() {
   });
   const [setupRequired, setSetupRequired] = useState(false);
   const [registrationOpen, setRegistrationOpen] = useState(false);
+  const [ssoLabel, setSsoLabel] = useState<string | null>(null);
+  const [ssoProblem, setSsoProblem] = useState<string | null>(null);
+  /** Set while someone new decides how to go on after single sign-on. */
+  const [ssoChoice, setSsoChoice] = useState<SsoChoice | null>(null);
   const monitorRef = useRef<ReturnType<typeof createAuthSessionMonitor> | null>(
     null,
   );
@@ -69,9 +85,10 @@ export default function App() {
    *  long, or started offline. */
   const refreshAuthOptions = () =>
     void getAuthStatus(null)
-      .then(({ setupRequired, registrationOpen }) => {
+      .then(({ setupRequired, registrationOpen, ssoLabel }) => {
         setSetupRequired(setupRequired);
         setRegistrationOpen(registrationOpen);
+        setSsoLabel(ssoLabel);
         setView((view) =>
           view.mode === (setupRequired ? "login" : "setup")
             ? { ...view, mode: setupRequired ? "setup" : "login" }
@@ -79,6 +96,13 @@ export default function App() {
         );
       })
       .catch(() => {});
+
+  const openLogin = () => {
+    setSsoProblem(null);
+    setSsoChoice(null);
+    show(setupRequired ? "setup" : "login");
+    refreshAuthOptions();
+  };
 
   useEffect(() => {
     const monitor = createAuthSessionMonitor({
@@ -93,11 +117,32 @@ export default function App() {
           setSetupRequired(state.setupRequired);
         if (state.registrationOpen !== undefined)
           setRegistrationOpen(state.registrationOpen);
+        if (state.ssoLabel !== undefined) setSsoLabel(state.ssoLabel);
+        if (state.mode === "app") setSsoChoice(null);
         show(state.mode, state.mode === "app" ? state.session : null);
       },
     });
     monitorRef.current = monitor;
-    void monitor.check({ allowOffline: true });
+    /** Goes on where single sign-on left, now that the browser is back. */
+    async function completeSso(returned: SsoReturn) {
+      try {
+        if (returned.intent === "link") throw SIGNED_OUT_WHILE_LINKING;
+        const choice = await finishSsoLogin(returned);
+        if (choice) setSsoChoice(choice);
+        // Another tab signed in meanwhile, and so did this one.
+        else if (!currentSession()) void monitor.check();
+      } catch (error) {
+        // Another tab signed in meanwhile: no reason to show a login form.
+        if (currentSession()) return;
+        setSsoProblem(errorMessage(error));
+        show("login");
+        refreshAuthOptions();
+      }
+    }
+    // With a session, only linking has something to finish; Settings does that.
+    const returned = currentSession() ? null : takeSsoReturn();
+    if (returned) void completeSso(returned);
+    else void monitor.check({ allowOffline: true });
     const removeListeners = [
       onStoredSessionChange(() => void monitor.storageChanged()),
       onSessionLost(() => void monitor.storageChanged()),
@@ -106,6 +151,7 @@ export default function App() {
       onSessionStarted(() => {
         monitor.invalidate();
         setSetupRequired(false);
+        setSsoChoice(null);
         show("app", currentSession());
       }),
     ];
@@ -116,6 +162,9 @@ export default function App() {
     };
   }, []);
 
+  if (ssoChoice && mode !== "app")
+    return <SsoChoiceScreen choice={ssoChoice} onCancel={openLogin} />;
+
   if (mode !== "app" && mode !== "guest") {
     return (
       <AuthScreen
@@ -123,7 +172,12 @@ export default function App() {
         key={mode}
         mode={mode}
         registrationOpen={registrationOpen}
-        onModeChange={show}
+        ssoLabel={ssoLabel}
+        problem={ssoProblem}
+        onModeChange={(mode) => {
+          setSsoProblem(null);
+          show(mode);
+        }}
         onSetupTaken={refreshAuthOptions}
         onRetry={() => {
           show("checking");
@@ -145,8 +199,7 @@ export default function App() {
       session={session}
       requestLogin={() => {
         monitorRef.current?.invalidate();
-        show(setupRequired ? "setup" : "login");
-        refreshAuthOptions();
+        openLogin();
       }}
       onLogout={() => {
         // Hide private local state immediately, even if the network is offline.

@@ -69,7 +69,7 @@ packages/
         │   ├── sequence.ts    in-memory per-table monotonic seq counters, primed from MAX(seq) on boot
         │   └── types.ts       Kysely Database interface (snake_case tables); per-medium *MetadataTable carries both card and detail columns, detail columns NULL until first detail fetch
         ├── cli.ts     second entry point (dist/cli.js): list-users, reset-password, delete-user
-        ├── auth/   scrypt passwords + sha256-hashed bearer session tokens (index.ts); currentUserId(c) (context.ts); accounts.ts + cli.ts behind the command line, which must not import `db/index.ts` (it creates or renames databases)
+        ├── auth/   scrypt passwords + sha256-hashed bearer session tokens (index.ts); currentUserId(c) (context.ts); accounts.ts + cli.ts behind the command line, which must not import `db/index.ts` (it creates or renames databases); ssoRoutes.ts + oidc.ts + identities.ts for single sign-on
         ├── igdb/           IGDB v4 API client (Twitch OAuth2, self-throttle, 401-retry-once); CARD_FIELDS/DETAIL_FIELDS query splitting, best-effort time-to-beat
         ├── tmdb/           TMDB v3 client (static Bearer TMDB_TOKEN, ~100ms self-throttle, 429-retry-once); movie/tv search + card/detail fetches, per-season episode fetches
         ├── goodreads/      Goodreads client (autocomplete search JSON; book data parsed from the public book page's `__NEXT_DATA__` Apollo cache, falling back to internal AppSync GraphQL getBookPageData with a browser User-Agent; 10-min cool-down per route after an AWS WAF challenge; ~1s+jitter throttle; GOODREADS_APPSYNC_KEY / GOODREADS_USER_AGENT env overrides)
@@ -148,6 +148,18 @@ schema. It also records the id in `deleted_users`, and a trigger on each of
 those tables refuses inserts for such an id, so an import in flight cannot write
 a deleted user's rows back. A migration that adds or rebuilds a table with a
 `user_id` must call `refuseDeletedUsers`; `auth/cli.test.ts` fails otherwise.
+
+**Single sign-on** (`auth/ssoRoutes.ts`, whose comment lists the steps; one
+OpenID Connect provider through `openid-client`, all of it in `auth/oidc.ts`). A
+flow is bound twice: the cookie set by `/authorize` ties the callback to the
+browser, and the `verifier` in the tab's sessionStorage (`client/src/ssoReturn.ts`)
+ties the one-time code in the URL fragment to the tab. Nothing is signed in or
+linked before `/exchange` has both, and a link also needs the session of the user
+who started it. Pending state is in memory. `user_identities` is keyed by
+`(issuer, subject)`; `users.email` is display only and must never match accounts.
+`password_hash` is NULL for accounts that only use single sign-on.
+Log provider errors only through `report`: the library's errors carry codes and
+tokens. `auth/fakeOidcProvider.ts` is the provider for tests.
 
 **In the browser.** Never let one user's data reach another's account:
 
@@ -413,7 +425,7 @@ Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|type
 - `packages/client/src/features/media/libraryActions.ts` — `LogTarget` + `newLibraryItem()`, the single choke point every add-to-library path goes through.
 - `packages/client/src/db/replication.ts` — client-side RxDB replication wiring against the sync routes.
 - `packages/client/src/auth.ts` — `authFetch()`, the required wrapper for all authenticated client requests.
-- `.env` (root, gitignored) — `IGDB_CLIENT_ID` / `IGDB_CLIENT_SECRET` / `TMDB_TOKEN` (TMDB API Read Access Token, Bearer). Optional: `GOODREADS_APPSYNC_KEY` (overrides the built-in AppSync api key if Goodreads rotates it) and `GOODREADS_USER_AGENT` (the browser User-Agent sent on the AppSync fallback, for when the built-in one ages out). Server also reads `REGISTRATION` (`closed`, the default, or `open`; anything else fails boot), `SERVER_PORT` (falls back to `PORT`), `DATABASE_URL`, `DATA_DIR`, `STATIC_DIR`; client (`vite.config.ts`) reads `CLIENT_PORT` and `SERVER_PORT` for its own port and proxy target (all optional, sensible defaults). `.env.example` (root, committed) is the template — `cp .env.example .env` and fill in real values.
+- `.env` (root, gitignored) — `IGDB_CLIENT_ID` / `IGDB_CLIENT_SECRET` / `TMDB_TOKEN` (TMDB API Read Access Token, Bearer). Optional: `GOODREADS_APPSYNC_KEY` (overrides the built-in AppSync api key if Goodreads rotates it) and `GOODREADS_USER_AGENT` (the browser User-Agent sent on the AppSync fallback, for when the built-in one ages out). Server also reads `REGISTRATION` (`closed`, the default, or `open`; anything else fails boot), `OIDC_ISSUER`/`OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET`/`OIDC_LABEL` with `PUBLIC_URL` (all but the label or none, else boot fails), `SERVER_PORT` (falls back to `PORT`), `DATABASE_URL`, `DATA_DIR`, `STATIC_DIR`; client (`vite.config.ts`) reads `CLIENT_PORT` and `SERVER_PORT` for its own port and proxy target (all optional, sensible defaults). `.env.example` (root, committed) is the template — `cp .env.example .env` and fill in real values.
 - `turbo.json` — task graph (`build`/`typecheck`/`lint` depend on `^build`; `test`/`dev` don't) + `globalPassThroughEnv` (the allowlist that lets `SERVER_PORT`/`DATA_DIR`/API keys reach tasks under Turbo 2 strict env mode).
 
 ## Runtime/Tooling Preferences
@@ -429,7 +441,7 @@ Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|type
 ## Testing & QA
 
 - **Framework:** Vitest, hoisted once as a root devDependency, invoked per-package as `vitest run`. No `vitest.config.*` anywhere — defaults pick up colocated `*.test.ts` files.
-- **Coverage today:** `packages/shared` — `conflict.test.ts` (LWW resolution + equality), `validation.test.ts` (zod bounds/regex/enum checks incl. mediaType/watchedEpisodes), `contract.test.ts` (zod ↔ RxDB schema field alignment + migration strategies, the shared-contract guardrail); `packages/server` — `isolation.test.ts` (two users against every user-scoped route, feed, stream and worker), `auth/signup.test.ts`, `auth/cli.test.ts` (the CLI beside a running server), `db/migrations.test.ts` (upgrading a populated database), plus colocated suites per area. Client tests cover CSV import, calendar helpers, library sorting/progress, auth races, replication staying bound to its user, card-cache lifecycle, and recommendation ranking. Empty suites fail.
+- **Coverage today:** `packages/shared` — `conflict.test.ts` (LWW resolution + equality), `validation.test.ts` (zod bounds/regex/enum checks incl. mediaType/watchedEpisodes), `contract.test.ts` (zod ↔ RxDB schema field alignment + migration strategies, the shared-contract guardrail); `packages/server` — `isolation.test.ts` (two users against every user-scoped route, feed, stream and worker), `auth/signup.test.ts`, `auth/sso.test.ts` (single sign-on against an in-process provider), `auth/cli.test.ts` (the CLI beside a running server), `db/migrations.test.ts` (upgrading a populated database), plus colocated suites per area. Client tests cover CSV import, calendar helpers, library sorting/progress, auth races, replication staying bound to its user, card-cache lifecycle, and recommendation ranking. Empty suites fail.
 - **Running tests:** `pnpm test` (all packages via Turbo) or `pnpm --filter @tsundo/shared test` for just shared.
 - **Manual/visual verification:** for client-visible changes, prefer the `pnpm seed` + `pnpm screenshot` flow over writing new tests from scratch — it exercises the real auth + sync + IGDB path against a running dev instance and is the fastest way to confirm a UI change actually rendered.
 - When adding tests for new shared-contract fields, follow the existing pattern: extend `validation.test.ts` for the zod boundary, `contract.test.ts` for schema/zod alignment, and `conflict.test.ts` if the field affects conflict resolution.
