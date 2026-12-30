@@ -8,6 +8,7 @@ import {
 import type { Hono } from "hono";
 import type { Kysely } from "kysely";
 import { createHash, randomBytes } from "node:crypto";
+import { currentUserId } from "../auth/context.js";
 import { db as defaultDb } from "../db/index.js";
 import type { Database } from "../db/types.js";
 import { PUBLIC_API_PREFIX } from "../security.js";
@@ -18,7 +19,6 @@ import {
   readPublicLogbook,
 } from "./feed.js";
 
-const OWNER = "owner";
 const hash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 
@@ -37,8 +37,7 @@ export function registerLogbookFeedRoutes(
       return c.json({ error: "Not found" }, 404);
     const feed = await database
       .selectFrom("logbook_feed")
-      .select("id")
-      .where("id", "=", OWNER)
+      .select("user_id")
       .where("token_hash", "=", hash(token))
       .executeTakeFirst();
     if (!feed) return c.json({ error: "Not found" }, 404);
@@ -60,7 +59,7 @@ export function registerLogbookFeedRoutes(
         400,
       );
 
-    const entries = await readPublicLogbook(database, {
+    const entries = await readPublicLogbook(database, feed.user_id, {
       timeZone,
       limit,
       mediaType: type as MediaType | undefined,
@@ -81,7 +80,7 @@ export function registerLogbookFeedSettingsRoutes(
     const row = await database
       .selectFrom("logbook_feed")
       .select("created_at")
-      .where("id", "=", OWNER)
+      .where("user_id", "=", currentUserId(c))
       .executeTakeFirst();
     return c.json({
       enabled: !!row,
@@ -93,10 +92,14 @@ export function registerLogbookFeedSettingsRoutes(
     const createdAt = Date.now();
     await database
       .insertInto("logbook_feed")
-      .values({ id: OWNER, token_hash: hash(token), created_at: createdAt })
+      .values({
+        user_id: currentUserId(c),
+        token_hash: hash(token),
+        created_at: createdAt,
+      })
       .onConflict((oc) =>
         oc
-          .column("id")
+          .column("user_id")
           .doUpdateSet({ token_hash: hash(token), created_at: createdAt }),
       )
       .execute();
@@ -108,7 +111,10 @@ export function registerLogbookFeedSettingsRoutes(
     } satisfies CreatedLogbookFeed);
   });
   app.delete("/api/settings/logbook-feed", async (c) => {
-    await database.deleteFrom("logbook_feed").where("id", "=", OWNER).execute();
+    await database
+      .deleteFrom("logbook_feed")
+      .where("user_id", "=", currentUserId(c))
+      .execute();
     return c.json({
       enabled: false,
       createdAt: null,

@@ -55,7 +55,7 @@ async function own(
   };
   await database
     .insertInto("library_items")
-    .values(libraryItemDocToRow(doc, seq))
+    .values(libraryItemDocToRow("u1", doc, seq))
     .execute();
 }
 
@@ -123,7 +123,7 @@ describe("runItemTitlePass", () => {
     await cacheGame(1, "Hades");
     const games = source("game", { 2: "Celeste", 4: "Gone" });
     const events: SyncEvent[] = [];
-    const stop = onChange("library_items", (event) => events.push(event));
+    const stop = onChange("library_items", "u1", (event) => events.push(event));
     try {
       expect(await runItemTitlePass(database, [games], { now: 1000 })).toBe(2);
     } finally {

@@ -1,5 +1,5 @@
 import { itemTitle, renameCompletedDates } from "@tsundo/shared";
-import type { Kysely } from "kysely";
+import type { CreateTableBuilder, Kysely } from "kysely";
 import { sql } from "kysely";
 import type { Database } from "./types.js";
 
@@ -761,6 +761,305 @@ const migrations: Migration[] = [
         await sql`UPDATE library_items SET title = ${title}, seq = ${seq}
           WHERE id = ${row.id}`.execute(db);
       }
+    },
+  },
+  {
+    id: 31,
+    name: "users",
+    async up(db) {
+      // The single owner becomes the first of many users. Their id stays
+      // "owner" (the browser's database belongs to it), and every existing
+      // row becomes theirs. Values are copied verbatim: seqs keep client
+      // checkpoints valid, delivery ids keep sent reminders sent.
+      const owner = "owner";
+
+      await db.schema
+        .createTable("users")
+        .addColumn("id", "text", (c) => c.primaryKey())
+        .addColumn("username", "text", (c) => c.notNull())
+        .addColumn("username_key", "text", (c) => c.notNull().unique())
+        .addColumn("password_hash", "text")
+        .addColumn("is_admin", "integer", (c) => c.notNull().defaultTo(0))
+        .addColumn("library_theme", "text", (c) =>
+          c.notNull().defaultTo("classic"),
+        )
+        .addColumn("show_progress_bars", "integer", (c) =>
+          c.notNull().defaultTo(0),
+        )
+        .addColumn("separate_wishlist", "integer", (c) =>
+          c.notNull().defaultTo(0),
+        )
+        .addColumn("created_at", "integer", (c) => c.notNull())
+        .addColumn("updated_at", "integer", (c) => c.notNull())
+        .execute();
+      const account = await sql<{ username: string }>`
+        SELECT username FROM auth_owner WHERE id = ${owner}`.execute(db);
+      if (account.rows[0]) {
+        // Lowercased here, not in SQL: SQLite's lower() is ASCII-only.
+        const key = account.rows[0].username.toLowerCase();
+        await sql`INSERT INTO users (id, username, username_key, password_hash,
+            is_admin, library_theme, show_progress_bars, separate_wishlist,
+            created_at, updated_at)
+          SELECT id, username, ${key}, password_hash, 1, library_theme,
+            show_progress_bars, separate_wishlist, created_at, updated_at
+          FROM auth_owner WHERE id = ${owner}`.execute(db);
+      }
+      await db.schema.dropTable("auth_owner").execute();
+
+      // SQLite cannot change a primary key in place, so each table is
+      // recreated and refilled. None gives user_id a default: a write that
+      // forgets it must fail, not land on somebody's account.
+      const rebuild = async (
+        table: string,
+        columns: string[],
+        create: (
+          table: CreateTableBuilder<string, "user_id">,
+        ) => CreateTableBuilder<string, string>,
+      ) => {
+        const old = `${table}_v30`;
+        await db.schema.alterTable(table).renameTo(old).execute();
+        await create(
+          db.schema
+            .createTable(table)
+            .addColumn("user_id", "text", (c) => c.notNull()),
+        ).execute();
+        const names = sql.join(columns.map((column) => sql.ref(column)));
+        await sql`INSERT INTO ${sql.table(table)} (user_id, ${names})
+          SELECT ${owner}, ${names} FROM ${sql.table(old)}`.execute(db);
+        // Takes the old table's indexes with it.
+        await db.schema.dropTable(old).execute();
+      };
+
+      await rebuild(
+        "auth_sessions",
+        [
+          "id",
+          "token_hash",
+          "created_at",
+          "last_seen_at",
+          "user_agent",
+          "revoked_at",
+        ],
+        (t) =>
+          t
+            .addColumn("id", "text", (c) => c.primaryKey())
+            .addColumn("token_hash", "text", (c) => c.notNull().unique())
+            .addColumn("created_at", "integer", (c) => c.notNull())
+            .addColumn("last_seen_at", "integer", (c) => c.notNull())
+            .addColumn("user_agent", "text")
+            .addColumn("revoked_at", "integer"),
+      );
+      await db.schema
+        .createIndex("auth_sessions_user")
+        .on("auth_sessions")
+        .column("user_id")
+        .execute();
+
+      await rebuild(
+        "library_items",
+        [
+          "id",
+          "media_type",
+          "source_id",
+          "title",
+          "status",
+          "progress_format",
+          "progress_value",
+          "added_at",
+          "updated_at",
+          "platforms",
+          "rating",
+          "excitement",
+          "storefront",
+          "completions",
+          "notes",
+          "watched_episodes",
+          "activity",
+          "seq",
+          "deleted",
+        ],
+        (t) =>
+          t
+            .addColumn("id", "text", (c) => c.notNull())
+            .addColumn("media_type", "text", (c) => c.notNull())
+            .addColumn("source_id", "text", (c) => c.notNull())
+            .addColumn("title", "text", (c) => c.notNull().defaultTo(""))
+            .addColumn("status", "text", (c) => c.notNull())
+            .addColumn("progress_format", "text", (c) =>
+              c.notNull().defaultTo("percent"),
+            )
+            .addColumn("progress_value", "real")
+            .addColumn("added_at", "integer", (c) => c.notNull())
+            .addColumn("updated_at", "integer", (c) => c.notNull())
+            .addColumn("platforms", "text", (c) => c.notNull().defaultTo("[]"))
+            .addColumn("rating", "real")
+            .addColumn("excitement", "integer")
+            .addColumn("storefront", "text")
+            .addColumn("completions", "text", (c) =>
+              c.notNull().defaultTo("[]"),
+            )
+            .addColumn("notes", "text", (c) => c.notNull().defaultTo(""))
+            .addColumn("watched_episodes", "text", (c) =>
+              c.notNull().defaultTo("[]"),
+            )
+            .addColumn("activity", "text", (c) => c.notNull().defaultTo("[]"))
+            .addColumn("seq", "integer", (c) => c.notNull())
+            .addColumn("deleted", "integer", (c) => c.notNull().defaultTo(0))
+            .addPrimaryKeyConstraint("library_items_pk", ["user_id", "id"]),
+      );
+      await db.schema
+        .createIndex("library_items_user_seq")
+        .on("library_items")
+        .columns(["user_id", "seq"])
+        .execute();
+
+      // These held one row under a fixed id, which user_id now replaces.
+      for (const table of ["calendar_subscription", "logbook_feed"])
+        await rebuild(table, ["token_hash", "created_at"], (t) =>
+          t
+            .addColumn("token_hash", "text", (c) => c.notNull().unique())
+            .addColumn("created_at", "integer", (c) => c.notNull())
+            .addPrimaryKeyConstraint(`${table}_pk`, ["user_id"]),
+        );
+      await rebuild(
+        "notification_settings",
+        ["enabled", "endpoint", "destinations", "days_before", "updated_at"],
+        (t) =>
+          t
+            .addColumn("enabled", "integer", (c) => c.notNull().defaultTo(0))
+            .addColumn("endpoint", "text", (c) => c.notNull().defaultTo(""))
+            .addColumn("destinations", "text", (c) => c.notNull().defaultTo(""))
+            .addColumn("days_before", "integer", (c) =>
+              c.notNull().defaultTo(0),
+            )
+            .addColumn("updated_at", "integer", (c) => c.notNull())
+            .addPrimaryKeyConstraint("notification_settings_pk", ["user_id"]),
+      );
+      await rebuild("import_settings", ["policy"], (t) =>
+        t
+          .addColumn("policy", "text", (c) => c.notNull())
+          .addPrimaryKeyConstraint("import_settings_pk", ["user_id"]),
+      );
+
+      await rebuild(
+        "notification_deliveries",
+        [
+          "id",
+          "event_key",
+          "event_date",
+          "title",
+          "body",
+          "attempts",
+          "next_attempt_at",
+          "sent_at",
+          "last_error",
+        ],
+        (t) =>
+          t
+            .addColumn("id", "text", (c) => c.notNull())
+            .addColumn("event_key", "text", (c) => c.notNull())
+            .addColumn("event_date", "text", (c) => c.notNull())
+            .addColumn("title", "text", (c) => c.notNull())
+            .addColumn("body", "text", (c) => c.notNull())
+            .addColumn("attempts", "integer", (c) => c.notNull().defaultTo(0))
+            .addColumn("next_attempt_at", "integer", (c) => c.notNull())
+            .addColumn("sent_at", "integer")
+            .addColumn("last_error", "text")
+            .addPrimaryKeyConstraint("notification_deliveries_pk", [
+              "user_id",
+              "id",
+            ]),
+      );
+      await rebuild(
+        "import_connections",
+        [
+          "source",
+          "enabled",
+          "schedule",
+          "account",
+          "base_url",
+          "api_key",
+          "access_token",
+          "running",
+          "last_slot",
+          "last_run_at",
+          "last_error",
+          "last_result",
+          "policy",
+          "last_preview",
+        ],
+        (t) =>
+          t
+            .addColumn("source", "text", (c) => c.notNull())
+            .addColumn("enabled", "integer", (c) => c.notNull().defaultTo(0))
+            .addColumn("schedule", "text", (c) => c.notNull().defaultTo(""))
+            .addColumn("account", "text", (c) => c.notNull().defaultTo(""))
+            .addColumn("base_url", "text", (c) => c.notNull().defaultTo(""))
+            .addColumn("api_key", "text", (c) => c.notNull().defaultTo(""))
+            .addColumn("access_token", "text", (c) => c.notNull().defaultTo(""))
+            .addColumn("running", "integer", (c) => c.notNull().defaultTo(0))
+            .addColumn("last_slot", "integer")
+            .addColumn("last_run_at", "integer")
+            .addColumn("last_error", "text")
+            .addColumn("last_result", "text")
+            .addColumn("policy", "text")
+            .addColumn("last_preview", "text")
+            .addPrimaryKeyConstraint("import_connections_pk", [
+              "user_id",
+              "source",
+            ]),
+      );
+      await rebuild(
+        "import_items",
+        ["source", "item_id", "status", "seen_at"],
+        (t) =>
+          t
+            .addColumn("source", "text", (c) => c.notNull())
+            .addColumn("item_id", "text", (c) => c.notNull())
+            .addColumn("status", "text", (c) => c.notNull())
+            .addColumn("seen_at", "integer", (c) => c.notNull())
+            .addPrimaryKeyConstraint("import_items_pk", [
+              "user_id",
+              "source",
+              "item_id",
+            ]),
+      );
+      await rebuild(
+        "import_book_links",
+        [
+          "source",
+          "external_id",
+          "title",
+          "authors",
+          "goodreads_id",
+          "method",
+          "checked_at",
+        ],
+        (t) =>
+          t
+            .addColumn("source", "text", (c) => c.notNull())
+            .addColumn("external_id", "text", (c) => c.notNull())
+            .addColumn("title", "text", (c) => c.notNull())
+            .addColumn("authors", "text", (c) => c.notNull().defaultTo("[]"))
+            .addColumn("goodreads_id", "integer")
+            .addColumn("method", "text", (c) => c.notNull())
+            .addColumn("checked_at", "integer", (c) => c.notNull())
+            .addPrimaryKeyConstraint("import_book_links_pk", [
+              "user_id",
+              "source",
+              "external_id",
+            ]),
+      );
+      await rebuild(
+        "tv_progress",
+        ["item_id", "state_key", "evaluated_at"],
+        (t) =>
+          t
+            .addColumn("item_id", "text", (c) => c.notNull())
+            .addColumn("state_key", "text", (c) => c.notNull())
+            .addColumn("evaluated_at", "integer", (c) => c.notNull())
+            .addPrimaryKeyConstraint("tv_progress_pk", ["user_id", "item_id"]),
+      );
     },
   },
 ];

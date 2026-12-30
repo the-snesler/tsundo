@@ -49,21 +49,23 @@ describe("libraryItemDocToRow / libraryItemRowToDoc", () => {
         s0e1: "2024-01-03",
       },
     };
-    expect(libraryItemRowToDoc(libraryItemDocToRow(doc, 7))).toEqual(doc);
+    expect(libraryItemRowToDoc(libraryItemDocToRow("u1", doc, 7))).toEqual(doc);
   });
 
   it("round-trips the minimal document", () => {
-    expect(libraryItemRowToDoc(libraryItemDocToRow(base, 1))).toEqual(base);
+    expect(libraryItemRowToDoc(libraryItemDocToRow("u1", base, 1))).toEqual(
+      base,
+    );
   });
 
   it("maps _deleted to the row's deleted flag and back", () => {
     const deleted = { ...base, _deleted: true };
-    const deletedRow = libraryItemDocToRow(deleted, 1);
+    const deletedRow = libraryItemDocToRow("u1", deleted, 1);
     expect(deletedRow.deleted).toBe(1);
     expect(libraryItemRowToDoc(deletedRow)._deleted).toBe(true);
 
     const active = { ...base, _deleted: false };
-    const activeRow = libraryItemDocToRow(active, 1);
+    const activeRow = libraryItemDocToRow("u1", active, 1);
     expect(activeRow.deleted).toBe(0);
     expect(libraryItemRowToDoc(activeRow)._deleted).toBe(false);
   });
@@ -79,7 +81,7 @@ describe("libraryItemDocToRow / libraryItemRowToDoc", () => {
         s0e1: "2024-01-03",
       },
     };
-    const row = libraryItemDocToRow(doc, 42);
+    const row = libraryItemDocToRow("u1", doc, 42);
     expect(row.seq).toBe(42);
     expect(JSON.parse(row.platforms)).toEqual(doc.platforms);
     expect(JSON.parse(row.completions)).toEqual(doc.completions);

@@ -1,5 +1,6 @@
 import type { ReplicatedLibraryItem } from "@tsundo/shared";
-import type { LibraryItemsTable } from "../db/types.js";
+import type { Kysely } from "kysely";
+import type { Database, LibraryItemsTable } from "../db/types.js";
 
 /** SQLite row → replication wire document, for library items. */
 export function libraryItemRowToDoc(
@@ -30,10 +31,12 @@ export function libraryItemRowToDoc(
 
 /** Replication wire document → SQLite row, for library items. */
 export function libraryItemDocToRow(
+  userId: string,
   doc: ReplicatedLibraryItem,
   seq: number,
 ): LibraryItemsTable {
   return {
+    user_id: userId,
     id: doc.id,
     media_type: doc.mediaType,
     source_id: doc.sourceId,
@@ -54,4 +57,23 @@ export function libraryItemDocToRow(
     seq,
     deleted: doc._deleted ? 1 : 0,
   };
+}
+
+/**
+ * Inserts or replaces a user's copy of an item at the given seq. Every
+ * whole-document write goes through here, so the conflict target always names
+ * the user and an update can never change whose row it is.
+ */
+export async function upsertLibraryItem(
+  database: Kysely<Database>,
+  userId: string,
+  doc: ReplicatedLibraryItem,
+  seq: number,
+): Promise<void> {
+  const { user_id, id, ...fields } = libraryItemDocToRow(userId, doc, seq);
+  await database
+    .insertInto("library_items")
+    .values({ user_id, id, ...fields })
+    .onConflict((oc) => oc.columns(["user_id", "id"]).doUpdateSet(fields))
+    .execute();
 }

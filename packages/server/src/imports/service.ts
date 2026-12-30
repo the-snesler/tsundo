@@ -19,8 +19,8 @@ import { z } from "zod";
 import type { Database, ImportConnectionsTable } from "../db/types.js";
 import { nextRev } from "../db/sequence.js";
 import { cachedItemTitles } from "../metadata/itemTitles.js";
-import { libraryItemDocToRow, libraryItemRowToDoc } from "../sync/row.js";
-import { emitChange } from "../sync/stream.js";
+import { libraryItemRowToDoc, upsertLibraryItem } from "../sync/row.js";
+import { emitChanges, type Change } from "../sync/stream.js";
 import { runTvProgressPass } from "../tv/progress.js";
 import { withCollectionWriteLock } from "../sync/writeQueue.js";
 import { parseCron } from "./cron.js";
@@ -44,20 +44,22 @@ export type SourceLoader = (
   source: ImportSource,
   config: SourceConfig,
   wants: EntryFilter,
+  userId: string,
 ) => Promise<SourceData>;
 
-/** Runs after a successful import with the imported TV item ids. */
+/** Runs after a successful import with the user's imported TV item ids. */
 export type TvProgressHook = (
   database: Kysely<Database>,
+  userId: string,
   itemIds: string[],
 ) => Promise<unknown>;
 
 /** A large import may bring hundreds of shows with no cached card yet. */
 const IMPORT_TV_REFRESH_LIMIT = 300;
 
-const defaultTvProgress: TvProgressHook = (database, itemIds) =>
+const defaultTvProgress: TvProgressHook = (database, userId, itemIds) =>
   runTvProgressPass(database, {
-    itemIds,
+    only: { userId, itemIds },
     refreshLimit: IMPORT_TV_REFRESH_LIMIT,
   });
 
@@ -73,10 +75,13 @@ const inputSchema = z
   })
   .strict();
 
-const DEFAULTS_ID = "default";
 const PREVIEW_SAMPLES = 8;
 
-/** `import_connections.running`: which job holds the source. */
+const INTERRUPTED =
+  "Import interrupted by a server restart. Run it again or wait for the next scheduled time.";
+
+/** `import_connections.running`: which job holds the source, whether it is
+ *  at work or still queued behind other imports. */
 const IDLE = 0;
 const IMPORTING = 1;
 const PREVIEWING = 2;
@@ -123,8 +128,12 @@ export function publicConnection(
   };
 }
 
-function emptyConnection(source: ImportSource): ImportConnectionsTable {
+function emptyConnection(
+  userId: string,
+  source: ImportSource,
+): ImportConnectionsTable {
   return {
+    user_id: userId,
     source,
     enabled: 0,
     schedule: "",
@@ -143,11 +152,12 @@ function emptyConnection(source: ImportSource): ImportConnectionsTable {
 }
 
 /**
- * Applies the policy to a source's items against the library. Reads only:
+ * Applies the policy to a source's items against the user's library. Reads only:
  * the caller writes the plan inside its transaction, or summarizes it.
  */
 async function planImport(
   db: Kysely<Database>,
+  userId: string,
   source: ImportSource,
   items: ImportedItem[],
   policy: ImportPolicy,
@@ -159,6 +169,7 @@ async function planImport(
       await db
         .selectFrom("import_items")
         .select(["item_id", "status"])
+        .where("user_id", "=", userId)
         .where("source", "=", source)
         .execute()
     ).map((row) => [row.item_id, row.status]),
@@ -182,6 +193,7 @@ async function planImport(
       : await db
           .selectFrom("library_items")
           .selectAll()
+          .where("user_id", "=", userId)
           .where("id", "=", id)
           .executeTakeFirst();
     const current = pending?.doc ?? (row ? libraryItemRowToDoc(row) : null);
@@ -245,10 +257,20 @@ function previewGroups(
   return groups;
 }
 
+/**
+ * Runs imports one at a time, across every user and source, in the order they
+ * were asked for: they share throttled upstreams (IGDB, Goodreads) and the
+ * library write lock. Each user's source holds at most one place in the queue.
+ */
 export class ImportService {
-  private busy = false;
   private stopping = false;
-  private idleWaiters: Array<() => void> = [];
+  /** Settles once every job queued so far has finished. Never rejects. */
+  private tail: Promise<void> = Promise.resolve();
+  /** The user's sources that are queued or running, by {@link jobKey}. */
+  private readonly pending = new Map<string, JobState>();
+  /** Scheduled slots that came up while a preview held the source, by
+   *  {@link jobKey}. Queued as imports once the preview is done. */
+  private readonly deferredSlots = new Map<string, number>();
   private readonly loadSource: SourceLoader;
 
   constructor(
@@ -258,100 +280,120 @@ export class ImportService {
   ) {
     this.loadSource =
       loadSource ??
-      ((source, config, wants) =>
+      ((source, config, wants, userId) =>
         fetchSource(
           source,
           config,
           {
             ...sourceDefaults,
             // A fresh matcher per run reloads links and the library index.
-            books: new GoodreadsBookMatcher(database, "bookorbit"),
+            books: new GoodreadsBookMatcher(database, userId, "bookorbit"),
           },
           wants,
         ));
   }
 
-  get isRunning(): boolean {
-    return this.busy;
+  /** Whether the user's source is queued or running. */
+  isPending(userId: string, source: ImportSource): boolean {
+    return this.pending.has(jobKey(userId, source));
   }
 
+  /**
+   * Lets the running import finish and turns every queued one away, marked as
+   * interrupted. Should the process exit first, `resetInterrupted` marks
+   * whatever is left on the next start.
+   */
   async stop(): Promise<void> {
     this.stopping = true;
-    if (!this.busy) return;
-    await new Promise<void>((resolve) => this.idleWaiters.push(resolve));
+    await this.tail;
   }
 
-  async disconnect(source: ImportSource): Promise<void> {
-    if (this.busy) throw new Error("Wait for the current import to finish.");
+  async disconnect(userId: string, source: ImportSource): Promise<void> {
+    if (this.isPending(userId, source))
+      throw new Error("Wait for the current import to finish.");
     await this.database.transaction().execute(async (trx) => {
       await trx
         .deleteFrom("import_connections")
+        .where("user_id", "=", userId)
         .where("source", "=", source)
         .execute();
       // Matches belong to one source server; a new connection starts fresh.
       await trx
         .deleteFrom("import_book_links")
+        .where("user_id", "=", userId)
         .where("source", "=", source)
         .execute();
       await trx
         .deleteFrom("import_items")
+        .where("user_id", "=", userId)
         .where("source", "=", source)
         .execute();
     });
   }
 
-  listBookLinks(source: BookLinkSource): Promise<ImportBookLink[]> {
-    return listBookLinks(this.database, source);
+  listBookLinks(
+    userId: string,
+    source: BookLinkSource,
+  ): Promise<ImportBookLink[]> {
+    return listBookLinks(this.database, userId, source);
   }
 
   /** Takes effect on the next import run. */
   setBookLink(
+    userId: string,
     source: BookLinkSource,
     externalId: string,
     goodreadsId: number | null,
   ): Promise<ImportBookLink | null> {
-    return setBookLink(this.database, source, externalId, goodreadsId);
+    return setBookLink(this.database, userId, source, externalId, goodreadsId);
   }
 
-  resetBookLink(source: BookLinkSource, externalId: string): Promise<boolean> {
-    return resetBookLink(this.database, source, externalId);
+  resetBookLink(
+    userId: string,
+    source: BookLinkSource,
+    externalId: string,
+  ): Promise<boolean> {
+    return resetBookLink(this.database, userId, source, externalId);
   }
 
-  async list(): Promise<ImportConnection[]> {
+  async list(userId: string): Promise<ImportConnection[]> {
     const rows = await this.database
       .selectFrom("import_connections")
       .selectAll()
+      .where("user_id", "=", userId)
       .execute();
     return IMPORT_SOURCES.map((source) =>
       publicConnection(
-        rows.find((row) => row.source === source) ?? emptyConnection(source),
+        rows.find((row) => row.source === source) ??
+          emptyConnection(userId, source),
       ),
     );
   }
 
-  /** The policy every source without its own follows. */
-  async defaults(): Promise<ImportPolicy> {
+  /** The policy every one of the user's sources without its own follows. */
+  async defaults(userId: string): Promise<ImportPolicy> {
     const row = await this.database
       .selectFrom("import_settings")
       .select("policy")
-      .where("id", "=", DEFAULTS_ID)
+      .where("user_id", "=", userId)
       .executeTakeFirst();
     return readPolicy(row?.policy ?? null) ?? DEFAULT_IMPORT_POLICY;
   }
 
-  async saveDefaults(input: unknown): Promise<ImportPolicy> {
+  async saveDefaults(userId: string, input: unknown): Promise<ImportPolicy> {
     const policy = importPolicySchema.parse(input);
-    const value = { id: DEFAULTS_ID, policy: JSON.stringify(policy) };
+    const value = { policy: JSON.stringify(policy) };
     await this.database.transaction().execute(async (trx) => {
       await trx
         .insertInto("import_settings")
-        .values(value)
-        .onConflict((oc) => oc.column("id").doUpdateSet(value))
+        .values({ user_id: userId, ...value })
+        .onConflict((oc) => oc.column("user_id").doUpdateSet(value))
         .execute();
       // Previews of sources following the defaults no longer apply.
       await trx
         .updateTable("import_connections")
         .set({ last_preview: null })
+        .where("user_id", "=", userId)
         .where("policy", "is", null)
         .execute();
     });
@@ -359,6 +401,7 @@ export class ImportService {
   }
 
   async save(
+    userId: string,
     source: ImportSource,
     input: ImportConnectionInput,
   ): Promise<ImportConnection> {
@@ -368,9 +411,10 @@ export class ImportService {
       (await this.database
         .selectFrom("import_connections")
         .selectAll()
+        .where("user_id", "=", userId)
         .where("source", "=", source)
-        .executeTakeFirst()) ?? emptyConnection(source);
-    if (current.running !== IDLE)
+        .executeTakeFirst()) ?? emptyConnection(userId, source);
+    if (current.running !== IDLE || this.isPending(userId, source))
       throw new Error(
         "Wait for the current import to finish before changing this connection.",
       );
@@ -388,8 +432,8 @@ export class ImportService {
         accessToken: current.access_token,
       },
     );
-    const row = {
-      ...current,
+    // Only what the user edits: the job columns belong to `job`.
+    const settings = {
       enabled: parsed.enabled ? 1 : 0,
       schedule: parsed.schedule,
       account: config.account,
@@ -407,15 +451,21 @@ export class ImportService {
     };
     await this.database
       .insertInto("import_connections")
-      .values(row)
-      .onConflict((oc) => oc.column("source").doUpdateSet(row))
+      .values({ ...current, ...settings })
+      .onConflict((oc) =>
+        oc.columns(["user_id", "source"]).doUpdateSet(settings),
+      )
       .execute();
-    return publicConnection(row);
+    return publicConnection({ ...current, ...settings });
   }
 
-  /** Claims synchronously in SQLite; only one source job runs at a time. */
-  run(source: ImportSource, slot?: number): Promise<ImportResult> {
-    return this.job(source, IMPORTING, slot, async (data, policy) => {
+  /** Queues an import; resolves with its result once it has run. */
+  run(
+    userId: string,
+    source: ImportSource,
+    slot?: number,
+  ): Promise<ImportResult> {
+    return this.job(userId, source, IMPORTING, slot, async (data, policy) => {
       const result: ImportResult = {
         added: 0,
         updated: 0,
@@ -423,8 +473,7 @@ export class ImportService {
         filtered: data.filtered ?? 0,
         warnings: data.warnings.slice(0, 20),
       };
-      const written: ReplicatedLibraryItem[] = [];
-      let latestSeq = 0;
+      const written: Change[] = [];
       let tvIds: string[] = [];
       // Fetching sources stays outside the write queue. Only the library
       // transaction and its checkpoint publication serialize with client pushes.
@@ -432,30 +481,37 @@ export class ImportService {
         // One transaction: malformed rows cannot leave a partially imported library.
         await this.database.transaction().execute(async (trx) => {
           const now = Date.now();
-          const plan = await planImport(trx, source, data.items, policy, now);
+          const plan = await planImport(
+            trx,
+            userId,
+            source,
+            data.items,
+            policy,
+            now,
+          );
           result.skipped += plan.unchanged;
           result.filtered = (result.filtered ?? 0) + plan.filtered;
           tvIds = [...plan.tvIds];
           for (const { doc, existed } of plan.writes.values()) {
             const seq = nextRev("library_items");
-            const record = libraryItemDocToRow(doc, seq);
-            await trx
-              .insertInto("library_items")
-              .values(record)
-              .onConflict((oc) => oc.column("id").doUpdateSet(record))
-              .execute();
+            await upsertLibraryItem(trx, userId, doc, seq);
             if (existed) result.updated++;
             else result.added++;
-            written.push(doc);
-            latestSeq = seq;
+            written.push({ userId, doc, seq });
           }
           for (const [itemId, status] of plan.seen) {
-            const seen = { source, item_id: itemId, status, seen_at: now };
+            const seen = {
+              user_id: userId,
+              source,
+              item_id: itemId,
+              status,
+              seen_at: now,
+            };
             await trx
               .insertInto("import_items")
               .values(seen)
               .onConflict((oc) =>
-                oc.columns(["source", "item_id"]).doUpdateSet({
+                oc.columns(["user_id", "source", "item_id"]).doUpdateSet({
                   status,
                   seen_at: now,
                 }),
@@ -463,21 +519,18 @@ export class ImportService {
               .execute();
           }
         });
-        if (written.length)
-          emitChange("library_items", {
-            documents: written,
-            checkpoint: { seq: latestSeq },
-          });
+        emitChanges("library_items", written);
       });
       // Imported episode history only says "watching"; finish shows whose
       // season is over now rather than at the next hourly pass. Best effort:
       // the import itself already succeeded.
       if (tvIds.length)
-        await this.tvProgress(this.database, tvIds).catch((error: unknown) =>
-          console.error(
-            `[imports] ${source} TV progress check failed:`,
-            error instanceof Error ? error.message : error,
-          ),
+        await this.tvProgress(this.database, userId, tvIds).catch(
+          (error: unknown) =>
+            console.error(
+              `[imports] ${source} TV progress check failed:`,
+              error instanceof Error ? error.message : error,
+            ),
         );
       return {
         value: result,
@@ -488,35 +541,45 @@ export class ImportService {
   }
 
   /** Runs the source and the policy without writing; stored as `lastPreview`. */
-  preview(source: ImportSource): Promise<ImportPreview> {
-    return this.job(source, PREVIEWING, undefined, async (data, policy) => {
-      const plan = await planImport(
-        this.database,
-        source,
-        data.items,
-        policy,
-        Date.now(),
-      );
-      const preview: ImportPreview = {
-        at: Date.now(),
-        added: previewGroups(plan, false),
-        updated: previewGroups(plan, true),
-        filtered: (data.filtered ?? 0) + plan.filtered,
-        skipped: data.skipped + plan.unchanged,
-        warnings: data.warnings.slice(0, 20),
-      };
-      return {
-        value: preview,
-        fields: { last_preview: JSON.stringify(preview) },
-      };
-    });
+  preview(userId: string, source: ImportSource): Promise<ImportPreview> {
+    return this.job(
+      userId,
+      source,
+      PREVIEWING,
+      undefined,
+      async (data, policy) => {
+        const plan = await planImport(
+          this.database,
+          userId,
+          source,
+          data.items,
+          policy,
+          Date.now(),
+        );
+        const preview: ImportPreview = {
+          at: Date.now(),
+          added: previewGroups(plan, false),
+          updated: previewGroups(plan, true),
+          filtered: (data.filtered ?? 0) + plan.filtered,
+          skipped: data.skipped + plan.unchanged,
+          warnings: data.warnings.slice(0, 20),
+        };
+        return {
+          value: preview,
+          fields: { last_preview: JSON.stringify(preview) },
+        };
+      },
+    );
   }
 
   /**
-   * Claims the source, loads it under its effective policy, and hands the
-   * data to `work`, recording the outcome on the connection.
+   * Claims the source, waits its turn, loads the source under its effective
+   * policy, and hands the data to `work`, recording the outcome on the
+   * connection. The claim comes before the wait, so a queued source already
+   * shows as running and its settings cannot change underneath it.
    */
   private async job<T>(
+    userId: string,
     source: ImportSource,
     state: JobState,
     slot: number | undefined,
@@ -526,32 +589,47 @@ export class ImportService {
     ) => Promise<{ value: T; fields: Partial<ImportConnectionsTable> }>,
   ): Promise<T> {
     if (this.stopping) throw new Error("Server is shutting down.");
-    if (this.busy) throw new Error("Another import is already running.");
-    this.busy = true;
+    const key = jobKey(userId, source);
+    if (this.pending.has(key))
+      throw new Error("This source is already being imported.");
+    // Up to the first await this is synchronous, so the queue is in call order.
+    this.pending.set(key, state);
+    const turn = this.tail;
+    const { promise: done, resolve: finish } = Promise.withResolvers<void>();
+    this.tail = turn.then(() => done);
     let claimed = false;
     try {
-      const claim = await this.database
-        .updateTable("import_connections")
-        .set({
-          running: state,
-          last_error: null,
-          ...(state === IMPORTING ? { last_run_at: Date.now() } : {}),
-          ...(slot === undefined ? {} : { last_slot: slot }),
-        })
-        .where("source", "=", source)
+      const claim = await this.updateConnection(userId, source)
+        .set({ running: state, last_error: null })
         .where("running", "=", IDLE)
+        // Two overlapping ticks must not run one slot twice.
+        .$if(slot !== undefined, (query) =>
+          query.where((eb) =>
+            eb.or([eb("last_slot", "is", null), eb("last_slot", "!=", slot!)]),
+          ),
+        )
         .executeTakeFirst();
       if (Number(claim.numUpdatedRows) !== 1)
         throw new Error(
           "Save the source connection first, or wait for its running import.",
         );
       claimed = true;
+      await turn;
+      if (this.stopping) throw new ImportInterruptedError(INTERRUPTED);
+      await this.updateConnection(userId, source)
+        .set({
+          ...(state === IMPORTING ? { last_run_at: Date.now() } : {}),
+          ...(slot === undefined ? {} : { last_slot: slot }),
+          running: state,
+        })
+        .execute();
       const row = await this.database
         .selectFrom("import_connections")
         .selectAll()
+        .where("user_id", "=", userId)
         .where("source", "=", source)
         .executeTakeFirstOrThrow();
-      const policy = readPolicy(row.policy) ?? (await this.defaults());
+      const policy = readPolicy(row.policy) ?? (await this.defaults(userId));
       const data = await this.loadSource(
         source,
         {
@@ -561,29 +639,31 @@ export class ImportService {
           accessToken: row.access_token,
         },
         entryFilter(source, policy),
+        userId,
       );
       const { value, fields } = await work(data, policy);
-      await this.database
-        .updateTable("import_connections")
+      await this.updateConnection(userId, source)
         .set({
           ...fields,
           running: IDLE,
           last_error: null,
           ...(data.account ? { account: data.account.slice(0, 200) } : {}),
         })
-        .where("source", "=", source)
         .execute();
       return value;
     } catch (error) {
       // Stored errors are deliberately terse; the log carries the detail
       // (source responses are logged in full by `sourceJson`).
-      if (claimed) {
+      if (error instanceof ImportInterruptedError) {
+        await this.updateConnection(userId, source)
+          .set({ running: IDLE, last_error: error.message })
+          .execute();
+      } else if (claimed) {
         console.error(
-          `[imports] ${source} ${state === PREVIEWING ? "preview" : "import"} failed:`,
+          `[imports] ${source} ${state === PREVIEWING ? "preview" : "import"} failed for user ${userId}:`,
           error instanceof Error ? (error.stack ?? error.message) : error,
         );
-        await this.database
-          .updateTable("import_connections")
+        await this.updateConnection(userId, source)
           .set({
             running: IDLE,
             last_error:
@@ -592,45 +672,67 @@ export class ImportService {
                 ? error.message.slice(0, 500)
                 : "Import failed. Check source connectivity and credentials, then try again.",
           })
-          .where("source", "=", source)
           .execute();
       }
       throw error;
     } finally {
-      this.busy = false;
-      for (const resolve of this.idleWaiters.splice(0)) resolve();
+      this.pending.delete(key);
+      finish();
+      const deferred = this.deferredSlots.get(key);
+      this.deferredSlots.delete(key);
+      if (deferred !== undefined)
+        void this.run(userId, source, deferred).catch(() => {});
     }
   }
 
+  private updateConnection(userId: string, source: ImportSource) {
+    return this.database
+      .updateTable("import_connections")
+      .where("user_id", "=", userId)
+      .where("source", "=", source);
+  }
+
+  /**
+   * Queues every import due this minute, for every user, and resolves once
+   * they have run. Ticks may overlap: a slot is queued the minute it comes
+   * up, even while a long import of another user or source is running. A
+   * source held by a preview imports after it, without being waited for. One
+   * already importing needs no second run.
+   */
   async tick(now = new Date()): Promise<void> {
-    if (this.busy || this.stopping) return;
+    if (this.stopping) return;
     const slot = Math.floor(now.getTime() / 60_000);
     const rows = await this.database
       .selectFrom("import_connections")
       .selectAll()
       .where("enabled", "=", 1)
-      .where("running", "=", IDLE)
       .execute();
-    for (const row of rows) {
-      if (
-        !row.schedule ||
-        row.last_slot === slot ||
-        !parseCron(row.schedule)(now)
-      )
-        continue;
-      await this.run(row.source as ImportSource, slot).catch(() => {});
-    }
+    const due = rows.filter(
+      (row) =>
+        row.schedule && row.last_slot !== slot && parseCron(row.schedule)(now),
+    );
+    await Promise.all(
+      due.map(async (row) => {
+        const source = row.source as ImportSource;
+        const key = jobKey(row.user_id, source);
+        if (this.pending.get(key) === PREVIEWING)
+          this.deferredSlots.set(key, slot);
+        else await this.run(row.user_id, source, slot).catch(() => {});
+      }),
+    );
   }
 
+  /** On startup, before any job: whatever is still marked did not finish. */
   async resetInterrupted(): Promise<void> {
     await this.database
       .updateTable("import_connections")
-      .set({
-        running: IDLE,
-        last_error:
-          "Import interrupted by a server restart. Run it again or wait for the next scheduled time.",
-      })
+      .set({ running: IDLE, last_error: INTERRUPTED })
       .where("running", "!=", IDLE)
       .execute();
   }
 }
+
+/** Turned away from the queue by a shutdown, before it started. */
+class ImportInterruptedError extends Error {}
+
+const jobKey = (userId: string, source: ImportSource) => `${source}:${userId}`;

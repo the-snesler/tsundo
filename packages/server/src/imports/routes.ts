@@ -6,6 +6,7 @@ import {
 } from "@tsundo/shared";
 import type { Hono } from "hono";
 import { z } from "zod";
+import { currentUserId } from "../auth/context.js";
 import { ImportService } from "./service.js";
 
 const linkInput = z
@@ -13,15 +14,20 @@ const linkInput = z
   .strict();
 
 export function registerImportRoutes(app: Hono, service: ImportService): void {
-  app.get("/api/imports", async (c) => c.json(await service.list()));
+  app.get("/api/imports", async (c) =>
+    c.json(await service.list(currentUserId(c))),
+  );
   // Before `/api/imports/:source`, which would otherwise claim "defaults".
   app.get("/api/imports/defaults", async (c) =>
-    c.json(await service.defaults()),
+    c.json(await service.defaults(currentUserId(c))),
   );
   app.put("/api/imports/defaults", async (c) => {
     try {
       return c.json(
-        await service.saveDefaults(await c.req.json().catch(() => null)),
+        await service.saveDefaults(
+          currentUserId(c),
+          await c.req.json().catch(() => null),
+        ),
       );
     } catch {
       return c.json({ error: "Invalid import defaults" }, 400);
@@ -31,7 +37,7 @@ export function registerImportRoutes(app: Hono, service: ImportService): void {
     const source = c.req.param("source");
     if (!isLinkSource(source))
       return c.json({ error: "This source has no book matches" }, 404);
-    return c.json(await service.listBookLinks(source));
+    return c.json(await service.listBookLinks(currentUserId(c), source));
   });
   app.put("/api/imports/:source/links/:externalId", async (c) => {
     const source = c.req.param("source");
@@ -41,6 +47,7 @@ export function registerImportRoutes(app: Hono, service: ImportService): void {
     if (!parsed.success)
       return c.json({ error: "Enter a Goodreads book ID or null" }, 400);
     const link = await service.setBookLink(
+      currentUserId(c),
       source,
       c.req.param("externalId"),
       parsed.data.goodreadsId,
@@ -53,7 +60,13 @@ export function registerImportRoutes(app: Hono, service: ImportService): void {
     const source = c.req.param("source");
     if (!isLinkSource(source))
       return c.json({ error: "This source has no book matches" }, 404);
-    if (!(await service.resetBookLink(source, c.req.param("externalId"))))
+    if (
+      !(await service.resetBookLink(
+        currentUserId(c),
+        source,
+        c.req.param("externalId"),
+      ))
+    )
       return c.json({ error: "Unknown source book" }, 404);
     return c.json({ reset: true });
   });
@@ -61,9 +74,10 @@ export function registerImportRoutes(app: Hono, service: ImportService): void {
     const source = c.req.param("source");
     if (!isSource(source))
       return c.json({ error: "Unknown import source" }, 404);
-    if (service.isRunning)
+    const userId = currentUserId(c);
+    if (service.isPending(userId, source))
       return c.json({ error: "Wait for the current import to finish" }, 409);
-    await service.disconnect(source);
+    await service.disconnect(userId, source);
     return c.json({ disconnected: true });
   });
   app.put("/api/imports/:source", async (c) => {
@@ -72,7 +86,7 @@ export function registerImportRoutes(app: Hono, service: ImportService): void {
       return c.json({ error: "Unknown import source" }, 404);
     try {
       const data = await c.req.json();
-      return c.json(await service.save(source, data));
+      return c.json(await service.save(currentUserId(c), source, data));
     } catch (error) {
       return c.json(
         {
@@ -92,15 +106,25 @@ export function registerImportRoutes(app: Hono, service: ImportService): void {
       const source = c.req.param("source");
       if (!isSource(source))
         return c.json({ error: "Unknown import source" }, 404);
-      const state = (await service.list()).find((row) => row.source === source);
-      if (!state || state.running || state.previewing || service.isRunning)
-        return c.json({ error: "An import is already running" }, 409);
+      const userId = currentUserId(c);
+      const state = (await service.list(userId)).find(
+        (row) => row.source === source,
+      );
+      if (
+        !state ||
+        state.running ||
+        state.previewing ||
+        service.isPending(userId, source)
+      )
+        return c.json({ error: "This source is already being imported" }, 409);
       if (!(state.hasApiKey || state.hasAccessToken))
         return c.json({ error: "Save a source connection first" }, 400);
       // Both can take minutes (throttled IGDB and Goodreads lookups), so
       // they run in the background; the connection reports the outcome.
       void (
-        action === "run" ? service.run(source) : service.preview(source)
+        action === "run"
+          ? service.run(userId, source)
+          : service.preview(userId, source)
       ).catch(() => {});
       return c.json({ accepted: true }, 202);
     });

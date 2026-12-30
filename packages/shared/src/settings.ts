@@ -15,3 +15,11 @@ export interface OwnerPreferences {
 export interface OwnerSettings extends OwnerPreferences {
   username: string;
 }
+
+/** The signed-in account, as the auth endpoints report it. */
+export interface AuthUser {
+  /** Opaque and permanent, unlike the username. */
+  id: string;
+  username: string;
+  isAdmin: boolean;
+}
