@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { existsSync } from "node:fs";
 import { createApp } from "./app.js";
+import { parseRegistration } from "./auth/index.js";
 import { db, initDb } from "./db/index.js";
 import { startNotificationWorker } from "./notifications/worker.js";
 import { ImportService } from "./imports/service.js";
@@ -21,6 +22,9 @@ for (const candidate of ["./.env", "../../.env"]) {
 }
 
 const PORT = Number(process.env.SERVER_PORT ?? process.env.PORT ?? 3001);
+
+// A typo here must not start a server that silently refuses, or takes, sign-ups.
+parseRegistration(process.env.REGISTRATION);
 
 await initDb();
 

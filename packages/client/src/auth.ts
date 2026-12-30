@@ -1,14 +1,21 @@
 import type { AuthUser } from "@tsundo/shared";
+import {
+  abandonSignIns,
+  beginSignIn,
+  currentSession,
+  endSession,
+  loseSession,
+  startSession,
+  type Session,
+} from "./session";
 
-const TOKEN_KEY = "tsundo.authToken";
 const USERNAME_KEY = "tsundo.username";
-const AUTH_LOST_EVENT = "tsundo-auth-lost";
-const TOKEN_UPDATED_EVENT = "tsundo-auth-token-updated";
 
 export interface AuthStatus {
   setupRequired: boolean;
   authenticated: boolean;
   user: AuthUser | null;
+  registrationOpen: boolean;
 }
 
 interface TokenResponse {
@@ -16,6 +23,7 @@ interface TokenResponse {
   user: AuthUser;
 }
 
+/** A refused credential request; `message` is fit to show. */
 export class AuthRequestError extends Error {
   constructor(
     public readonly status: number,
@@ -25,169 +33,86 @@ export class AuthRequestError extends Error {
   }
 }
 
-export function getAuthToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
-}
-
-export function setAuthToken(token: string): void {
-  localStorage.setItem(TOKEN_KEY, token);
-  // Native storage events only reach other tabs. Local credential changes
-  // also supersede any pending status check for the old token.
-  window.dispatchEvent(new Event(TOKEN_UPDATED_EVENT));
-}
-
-export function clearAuthToken(): void {
-  localStorage.removeItem(TOKEN_KEY);
-}
-
 export function getRememberedUsername(): string {
-  return localStorage.getItem(USERNAME_KEY) ?? "owner";
+  return localStorage.getItem(USERNAME_KEY) ?? "";
 }
 
-export function rememberUsername(username: string): void {
-  localStorage.setItem(USERNAME_KEY, username);
-}
-
-export function onAuthLost(handler: () => void): () => void {
-  window.addEventListener(AUTH_LOST_EVENT, handler);
-  return () => window.removeEventListener(AUTH_LOST_EVENT, handler);
-}
-
-/** Storage events are delivered to the other tabs sharing this origin.
- * A null key represents localStorage.clear(), which also removes the token. */
-export function onAuthTokenStorageChange(handler: () => void): () => void {
-  const listener = (event: StorageEvent) => {
-    if (
-      event.storageArea === localStorage &&
-      (event.key === TOKEN_KEY || event.key === null)
-    )
-      handler();
-  };
-  window.addEventListener("storage", listener);
-  return () => window.removeEventListener("storage", listener);
-}
-
-export function onAuthTokenUpdated(handler: () => void): () => void {
-  window.addEventListener(TOKEN_UPDATED_EVENT, handler);
-  return () => window.removeEventListener(TOKEN_UPDATED_EVENT, handler);
-}
-
-export async function getAuthStatus(): Promise<AuthStatus> {
+export async function getAuthStatus(
+  session: Session | null,
+): Promise<AuthStatus> {
   const headers = new Headers();
-  const token = getAuthToken();
-  if (token) headers.set("authorization", `Bearer ${token}`);
+  if (session) headers.set("authorization", `Bearer ${session.token}`);
   const res = await fetch("/api/auth/status", { headers });
   if (!res.ok) throw new Error(`status failed: ${res.status}`);
   return res.json() as Promise<AuthStatus>;
 }
 
+const jsonBody = (body: object): RequestInit => ({
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+/** Creates the instance's first account. */
 export async function setupAccount(
   username: string,
   password: string,
-): Promise<string> {
-  const body = await requestToken("/api/auth/setup", username, password);
-  setAuthToken(body.token);
-  rememberUsername(username.trim());
-  return body.token;
+): Promise<void> {
+  await signIn(() =>
+    fetch("/api/auth/setup", jsonBody({ username, password })),
+  );
+}
+
+export async function signUpAccount(
+  username: string,
+  password: string,
+): Promise<void> {
+  await signIn(() =>
+    fetch("/api/auth/signup", jsonBody({ username, password })),
+  );
 }
 
 export async function loginAccount(
   username: string,
   password: string,
-): Promise<string> {
-  const body = await requestToken("/api/auth/login", username, password);
-  setAuthToken(body.token);
-  rememberUsername(username.trim());
-  return body.token;
+): Promise<void> {
+  await signIn(() =>
+    fetch("/api/auth/login", jsonBody({ username, password })),
+  );
 }
 
 export async function logout(): Promise<void> {
-  const request = authFetch("/api/auth/logout", { method: "POST" });
-  clearAuthToken();
+  abandonSignIns();
+  const session = currentSession();
+  if (!session) return;
+  const request = authFetch("/api/auth/logout", { method: "POST" }, session);
+  endSession(session.token);
   await request.catch(() => {});
 }
 
 export async function changePassword(
   currentPassword: string,
   newPassword: string,
-): Promise<string> {
-  const res = await authFetch("/api/auth/password", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ currentPassword, newPassword }),
-  });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(
-      `${res.status} ${res.statusText}${detail ? `: ${detail}` : ""}`,
-    );
-  }
-
-  const body = (await res.json()) as TokenResponse;
-  setAuthToken(body.token);
-  return body.token;
+): Promise<void> {
+  await signIn(() =>
+    authFetch("/api/auth/password", jsonBody({ currentPassword, newPassword })),
+  );
 }
 
 export async function changeUsername(
   currentPassword: string,
   newUsername: string,
-): Promise<string> {
-  const res = await authFetch("/api/auth/username", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ currentPassword, newUsername }),
-  });
-  if (!res.ok) throw new Error(await responseError(res));
-
-  const body = (await res.json()) as TokenResponse;
-  setAuthToken(body.token);
-  rememberUsername(newUsername.trim());
-  return body.token;
+): Promise<void> {
+  await signIn(() =>
+    authFetch("/api/auth/username", jsonBody({ currentPassword, newUsername })),
+  );
 }
 
-/** The fetch wrapper every `/api/*` call must go through — attaches the
- * bearer token and reacts to a lost session. Calling `fetch` directly for
- * anything under `/api/*` silently skips both. */
-export async function authFetch(
-  input: RequestInfo | URL,
-  init: RequestInit = {},
-): Promise<Response> {
-  const headers = new Headers(init.headers);
-  const token = getAuthToken();
-  if (token && !headers.has("authorization")) {
-    headers.set("authorization", `Bearer ${token}`);
-  }
-
-  const res = await fetch(input, { ...init, headers });
-  // Only 401 means "session lost" -> drop the token and bounce to login. A
-  // 403 is "authenticated but forbidden", which must not log the user out.
-  if (res.status === 401 && token && getAuthToken() === token) {
-    clearAuthToken();
-    window.dispatchEvent(new Event(AUTH_LOST_EVENT));
-  }
-  return res;
-}
-
-/** Appends the token as a `?token=` query param — used only for the SSE
- * `EventSource` URL, since `EventSource` cannot set headers. */
-export function authUrl(path: string): string {
-  const token = getAuthToken();
-  if (!token) return path;
-  const url = new URL(path, window.location.origin);
-  url.searchParams.set("token", token);
-  return `${url.pathname}${url.search}${url.hash}`;
-}
-
-async function requestToken(
-  url: string,
-  username: string,
-  password: string,
-): Promise<TokenResponse> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username, password }),
-  });
+/** Starts the session a credential request answers with, unless it is no longer
+ *  wanted by then, or throws. */
+async function signIn(request: () => Promise<Response>): Promise<void> {
+  const stillWanted = beginSignIn();
+  const res = await request();
   if (!res.ok) {
     if (res.status === 429) {
       const retry = res.headers.get("Retry-After");
@@ -196,15 +121,43 @@ async function requestToken(
         `Too many attempts. Try again${retry ? ` in ${retry} seconds` : " shortly"}.`,
       );
     }
-    const detail = await res.text().catch(() => "");
-    throw new Error(
-      `${res.status} ${res.statusText}${detail ? `: ${detail}` : ""}`,
+    const body = (await res.json().catch(() => null)) as {
+      error?: string;
+    } | null;
+    throw new AuthRequestError(
+      res.status,
+      body?.error ?? `The server answered ${res.status}.`,
     );
   }
-  return res.json() as Promise<TokenResponse>;
+  const { token, user } = (await res.json()) as TokenResponse;
+  if (!stillWanted()) {
+    // Nobody will use this session, so don't leave it open.
+    await authFetch(
+      "/api/auth/logout",
+      { method: "POST" },
+      { token, userId: user.id },
+    ).catch(() => {});
+    return;
+  }
+  localStorage.setItem(USERNAME_KEY, user.username);
+  startSession({ token, userId: user.id });
 }
 
-async function responseError(res: Response): Promise<string> {
-  const detail = await res.text().catch(() => "");
-  return `${res.status} ${res.statusText}${detail ? `: ${detail}` : ""}`;
+/** The fetch wrapper every `/api/*` call must go through — attaches the
+ * session's bearer token and reacts to a lost session. Calling `fetch` directly
+ * for anything under `/api/*` silently skips both. Work that belongs to one
+ * user and may outlast their session passes that session explicitly. */
+export async function authFetch(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  session: Session | null = currentSession(),
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (session) headers.set("authorization", `Bearer ${session.token}`);
+
+  const res = await fetch(input, { ...init, headers });
+  // Only 401 means "session lost" -> drop the token and bounce to login. A
+  // 403 is "authenticated but forbidden", which must not log the user out.
+  if (res.status === 401 && session) loseSession(session.token);
+  return res;
 }

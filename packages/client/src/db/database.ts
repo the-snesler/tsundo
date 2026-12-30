@@ -17,6 +17,7 @@ import { getRxStorageDexie } from "rxdb/plugins/storage-dexie";
 import { wrappedValidateAjvStorage } from "rxdb/plugins/validate-ajv";
 import { collections } from "./collections";
 import { startCardCacheLifecycle } from "./cardCache";
+import { databaseName, GUEST_SCOPE, type UserScope } from "../userScope";
 
 addRxPlugin(RxDBMigrationSchemaPlugin);
 
@@ -41,32 +42,39 @@ export interface TsundoCollections {
 }
 export type TsundoDatabase = RxDatabase<TsundoCollections>;
 
-/** `owner` is the signed-in library, replicated to the server. `guest` is a
- * visitor's local-only shelf: never replicated, and kept in its own
- * IndexedDB database so signing out never exposes the owner's library and
- * guest items never reach the server. */
-export type DatabaseScope = "owner" | "guest";
-
-const DATABASE_NAMES: Record<DatabaseScope, string> = {
-  owner: "tsundodb",
-  guest: "tsundodb-guest",
-};
-
-const dbPromises = new Map<DatabaseScope, Promise<TsundoDatabase>>();
+const open = new Map<UserScope, Promise<TsundoDatabase>>();
+/** Settles once every database closed so far has let go of its name. */
+let closing: Promise<unknown> = Promise.resolve();
 
 /**
- * Memoized per scope. RxDB throws if a database of the same name is created
- * twice, so each is built once at module scope rather than inside a React
- * effect (which may run twice in dev under certain conditions).
+ * The database of a user, replicated to their account, or of the guest shelf,
+ * which never leaves the browser. Separate databases mean signing out never
+ * exposes a library, and nobody's items can reach another's account.
+ *
+ * Memoized per scope: RxDB throws if a database of the same name is created
+ * twice. Opening one closes any other user's, for two reasons: RxDB allows 16
+ * collections at once and each database has five; and only one tab syncs a
+ * database, so a tab that has signed out must not keep that role from others.
  */
-export function getDatabase(
-  scope: DatabaseScope = "owner",
-): Promise<TsundoDatabase> {
-  let promise = dbPromises.get(scope);
-  if (!promise) {
-    promise = createDatabase(DATABASE_NAMES[scope]);
-    dbPromises.set(scope, promise);
+export function getDatabase(scope: UserScope): Promise<TsundoDatabase> {
+  const others = [...open].filter(
+    ([other]) => other !== scope && other !== GUEST_SCOPE,
+  );
+  for (const [other, database] of others) {
+    open.delete(other);
+    const closed = database.then((db) => db.close()).catch(() => {});
+    closing = Promise.all([closing, closed]);
   }
+  const existing = open.get(scope);
+  if (existing) return existing;
+
+  // Waits for earlier closes too: this very database may still be closing.
+  const promise = closing.then(() => createDatabase(databaseName(scope)));
+  open.set(scope, promise);
+  // A failure must not stick: the next caller tries again.
+  promise.catch(() => {
+    if (open.get(scope) === promise) open.delete(scope);
+  });
   return promise;
 }
 
