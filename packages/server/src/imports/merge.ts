@@ -45,19 +45,37 @@ function sharpens(day: string | undefined, instant: Moment): boolean {
   );
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
  * The item's completions plus the source's. A timed completion replaces a
  * bare day that could be the same finish (from a manual log, or an import
  * that predates instants) rather than being added beside it; each day
  * absorbs at most one instant, so a same-day rewatch still adds one.
+ *
+ * With `oncePerDay` (books), a source instant within a day of one the item
+ * already has is the same finish, and the item's is kept: a manual "just
+ * finished" log and the source's session end differ by minutes, and a source
+ * can revise a session's end after it was imported.
  */
 export function mergeCompletions(
   current: readonly Moment[],
   incoming: readonly Moment[],
+  { oncePerDay = false }: { oncePerDay?: boolean } = {},
 ): Moment[] {
   const merged = [...current];
   for (const moment of incoming) {
     if (merged.includes(moment)) continue;
+    if (
+      oncePerDay &&
+      isInstant(moment) &&
+      current.some(
+        (existing) =>
+          isInstant(existing) &&
+          Math.abs(Date.parse(existing) - Date.parse(moment)) < DAY_MS,
+      )
+    )
+      continue;
     const day = merged.findIndex((existing) => sharpens(existing, moment));
     if (day >= 0) merged[day] = moment;
     else if (!merged.some((existing) => sharpens(moment, existing)))
@@ -161,6 +179,7 @@ export function mergeImportedItem(
     completions: mergeCompletions(
       current.completions,
       incoming.completions ?? [],
+      { oncePerDay: incoming.mediaType === "book" },
     ),
     watchedEpisodes: mergeWatchedEpisodes(
       current.watchedEpisodes,

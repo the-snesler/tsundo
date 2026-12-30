@@ -1,8 +1,10 @@
 import {
   IMPORT_SOURCE_CAPABILITIES,
   episodeKey,
+  instantMoment,
   type ImportSource,
   type ItemStatus,
+  type Moment,
 } from "@tsundo/shared";
 import { findGameIdBySteamAppId } from "../igdb/client.js";
 import {
@@ -502,18 +504,21 @@ function goodreadsLegacyId(value: unknown): number | null {
   return id ? Number(id) : null;
 }
 
+/** A book's finish days, each with the ids of the reads that ended on it. */
+type FinishedReads = Map<string, Set<string>>;
+
 /**
- * Finish days per BookOrbit book from its reading history. Reads without
+ * Finished reads per BookOrbit book from its reading history. Reads without
  * any reading session were marked read by hand, often in bulk when a
  * library was set up, so their day records the marking rather than the
  * finish and is left out.
  */
-async function bookOrbitFinishDays(
+async function bookOrbitFinishedReads(
   api: string,
   headers: Record<string, string>,
   deps: SourceDependencies,
-): Promise<Map<string, string[]>> {
-  const days = new Map<string, string[]>();
+): Promise<Map<string, FinishedReads>> {
+  const books = new Map<string, FinishedReads>();
   for (let page = 0; ; page++) {
     if (page === BOOKORBIT_MAX_PAGES)
       throw new Error("BookOrbit reading history exceeds 10,000 reads.");
@@ -536,22 +541,95 @@ async function bookOrbitFinishDays(
       )
         continue;
       // Two reads can end the same day (a reread finished on another device).
-      const known = days.get(bookId) ?? [];
-      if (!known.includes(ended)) days.set(bookId, [...known, ended]);
+      const reads: FinishedReads = books.get(bookId) ?? new Map();
+      reads.set(ended, (reads.get(ended) ?? new Set()).add(String(read.id)));
+      books.set(bookId, reads);
     }
     if (
       response.items.length < BOOKORBIT_PAGE_SIZE ||
       (typeof response.total === "number" &&
         (page + 1) * BOOKORBIT_PAGE_SIZE >= response.total)
     )
-      return days;
+      return books;
   }
 }
 
 /**
+ * Formats instants as days in the BookOrbit account's time zone, the one it
+ * derives `endedOn` in (UTC when unset). Only for matching sessions to that
+ * day: it need not be the owner's zone, so the result is never stored.
+ */
+function bookOrbitDayFormat(timeZone: unknown): Intl.DateTimeFormat {
+  const format = (zone: string) =>
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+  try {
+    return format((typeof timeZone === "string" && timeZone.trim()) || "UTC");
+  } catch {
+    return format("UTC");
+  }
+}
+
+/**
+ * When the reads that ended on `ended` finished: the end of the session that
+ * finished the book, or the bare day when no session ended that day (the
+ * read was closed or redated by hand).
+ */
+async function bookOrbitFinishMoment(
+  bookUrl: string,
+  headers: Record<string, string>,
+  deps: SourceDependencies,
+  dayFormat: Intl.DateTimeFormat,
+  ended: string,
+  readIds: ReadonlySet<string>,
+): Promise<Moment> {
+  const start = Date.parse(ended);
+  const hour = 60 * 60 * 1000;
+  // Filters on session starts: `ended` in any time zone, plus some hours
+  // before for a session that crossed midnight.
+  const query = new URLSearchParams({
+    pageSize: "100",
+    dateFrom: instantMoment(start - 24 * hour),
+    dateTo: instantMoment(start + 36 * hour),
+  });
+  const { data } = await deps.request(`${bookUrl}/sessions?${query}`, {
+    headers,
+  });
+  const response = object(data);
+  if (!Array.isArray(response.items))
+    throw new Error("BookOrbit returned an invalid reading sessions page.");
+  const sessions = response.items
+    .map(object)
+    .map((session) => ({
+      endedAt: Date.parse(String(session.endedAt)),
+      endProgress: session.endProgress,
+      attemptId: session.attemptId,
+    }))
+    .filter(
+      ({ endedAt, attemptId }) =>
+        Number.isFinite(endedAt) &&
+        dayFormat.format(endedAt) === ended &&
+        // Reaching the end closes the read, and the session that did it can
+        // be stored just after, linked to no read.
+        (attemptId == null || readIds.has(String(attemptId))),
+    )
+    .sort((a, b) => a.endedAt - b.endedAt);
+  // Later sessions at 100% only reopened the finished book. A book marked
+  // read before 100% (skipped back matter) finished with its last session.
+  const finish =
+    sessions.find(({ endProgress }) => Number(endProgress) >= 100) ??
+    sessions.at(-1);
+  return finish ? instantMoment(finish.endedAt) : ended;
+}
+
+/**
  * Reads BookOrbit through its official API with a user API key: the book
- * query for status, progress and rating, and reading history for finish
- * days. Books carry no Goodreads id in the list, so new books are matched
+ * query for status, progress and rating, and reading history plus reading
+ * sessions for when each read finished. Books carry no Goodreads id in the list, so new books are matched
  * through `deps.books`, loading a book's detail (its Goodreads id and ISBN)
  * only when it has no saved match.
  */
@@ -570,7 +648,8 @@ async function fetchBookOrbit(
   // Checks the key before paging the library and names the account.
   const me = object((await deps.request(`${api}/auth/me`, { headers })).data);
   const account = typeof me.username === "string" ? me.username : "";
-  const finishDays = await bookOrbitFinishDays(api, headers, deps);
+  const dayFormat = bookOrbitDayFormat(object(me.settings).timezone);
+  const finishedReads = await bookOrbitFinishedReads(api, headers, deps);
   const items: ImportedItem[] = [];
   const seen = new Set<string>();
   let skipped = 0;
@@ -618,9 +697,9 @@ async function fetchBookOrbit(
       const status =
         BOOKORBIT_STATUSES[String(readStatus.status)] ??
         (progress ? "active" : "backlogged");
-      const completions = finishDays.get(externalId);
+      const reads: FinishedReads = finishedReads.get(externalId) ?? new Map();
       const activityDay = latestDay(
-        completions?.toSorted().at(-1),
+        [...reads.keys()].sort().at(-1),
         day(readStatus.updatedAt),
       );
       // Before matching: Goodreads lookups are throttled to one a second.
@@ -664,6 +743,18 @@ async function fetchBookOrbit(
         else unmatched++;
         continue;
       }
+      const completions: Moment[] = [];
+      for (const [ended, readIds] of reads)
+        completions.push(
+          await bookOrbitFinishMoment(
+            `${api}/books/${externalId}`,
+            headers,
+            deps,
+            dayFormat,
+            ended,
+            readIds,
+          ),
+        );
       items.push({
         mediaType: "book",
         sourceId: String(goodreadsId),
@@ -673,7 +764,7 @@ async function fetchBookOrbit(
         rating: rating(card.rating),
         progressFormat: "percent",
         progressValue: progress,
-        ...(completions ? { completions } : {}),
+        ...(completions.length ? { completions } : {}),
       });
     }
     if (
