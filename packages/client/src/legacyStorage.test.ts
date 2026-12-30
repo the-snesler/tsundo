@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { migrateLegacyStorage } from "./legacyStorage";
+import { migrateLegacyStorage, migrateToUserScopes } from "./legacyStorage";
 
 function memoryStorage(initial: Record<string, string>): Storage {
   const map = new Map(Object.entries(initial));
@@ -52,5 +52,46 @@ describe("migrateLegacyStorage", () => {
     const storage = memoryStorage({ shelfiedb: "x" });
     migrateLegacyStorage(storage);
     expect(entries(storage)).toEqual({ shelfiedb: "x" });
+  });
+});
+
+describe("migrateToUserScopes", () => {
+  it("gives the only account's preferences and session their new places", () => {
+    const storage = memoryStorage({
+      "tsundo.authToken": "tok",
+      "tsundo.username": "sam",
+      "tsundo.cachedSettings": '{"libraryTheme":"oak"}',
+      "tsundo:planned-sort": "manual",
+      "tsundo:planned-order": '["game:1"]',
+      "tsundo:list-view:up-next": '{"view":"list"}',
+      "tsundo:tv-episode-view": "list",
+    });
+    migrateToUserScopes(storage);
+    const migrated = {
+      "tsundo.session": '{"token":"tok","userId":null}',
+      "tsundo.username": "sam",
+      "tsundo:owner:settings": '{"libraryTheme":"oak"}',
+      "tsundo:owner:planned-sort": "manual",
+      "tsundo:owner:planned-order": '["game:1"]',
+      "tsundo:owner:list-view:up-next": '{"view":"list"}',
+      "tsundo:tv-episode-view": "list",
+    };
+    expect(entries(storage)).toEqual(migrated);
+    migrateToUserScopes(storage);
+    expect(entries(storage)).toEqual(migrated);
+  });
+
+  it("keeps newer values over what a tab of the old version leaves behind", () => {
+    const newer = {
+      "tsundo.session": '{"token":"new","userId":"eve"}',
+      "tsundo:owner:planned-sort": "rating",
+    };
+    const storage = memoryStorage({
+      ...newer,
+      "tsundo.authToken": "old",
+      "tsundo:planned-sort": "manual",
+    });
+    migrateToUserScopes(storage);
+    expect(entries(storage)).toEqual(newer);
   });
 });

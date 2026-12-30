@@ -17,9 +17,11 @@ whose card metadata ships with the client (`features/demo/`), so it costs no
 catalog quota. Guest card refreshes only fetch missing or week-old cards, ten
 at most per pass. Logging out hides the user's library and stops
 replication; its data stays on the device for offline use after signing in
-again. Guest items never reach the server.
+again. Several people can share a browser: each user has a separate database and
+preferences there. Signing out does not erase them, so on a computer you do not
+trust, clear the site's data as well. Guest items never reach the server.
 
-Login, setup, and credential-change attempts are limited to five per minute
+Login, setup, sign-up, and credential-change attempts are limited to five per minute
 per client address. Anonymous catalog reads share a ten-unit quota per minute:
 search, detail and where-to-watch reads cost one, and card batches cost one per
 distinct identifier (maximum ten). A 429 response includes `Retry-After`. These in-memory quotas
@@ -34,6 +36,36 @@ Rate limits use the socket address by default. Behind a reverse proxy, set
 `TRUST_PROXY=1` only when the proxy overwrites `X-Forwarded-For` and the server
 cannot be reached directly by untrusted clients. Tsundo uses the final address
 in that header. Otherwise clients behind the proxy share the same quota.
+
+## Accounts
+
+The first visitor to a new instance sets up the first account. After that,
+registration is closed: nobody can create an account unless you set
+`REGISTRATION=open` and restart the server. The login screen then links to
+sign-up. Set it back to `closed` once your friends are in; existing accounts are
+unaffected. Any other value stops the server from starting. New usernames are 2
+to 32 letters, digits, hyphens or underscores, unique whatever their case, and
+new passwords need at least 8 characters.
+
+There is no admin page or password reset by email. Use the command line that
+ships with the server, which is safe while the server is running:
+
+```sh
+docker compose exec app node dist/cli.js list-users
+docker compose exec app node dist/cli.js reset-password sam
+docker compose exec app node dist/cli.js delete-user sam --yes
+```
+
+- `reset-password` prints a new random password and signs the user out
+  everywhere; they can change it in Settings. To choose it yourself, pipe it in:
+  `… | docker compose exec -T app node dist/cli.js reset-password sam --password-stdin`.
+- `delete-user` removes the account with its library, feeds, reminders and
+  imports. It cannot be undone, so back up the database first. Copies already in
+  that person's browsers stay there but no longer sync. After the last account
+  is deleted, the next visitor can set up a new first one.
+
+Without Docker, run `node dist/cli.js` in the server's directory with the same
+`DATA_DIR` or `DATABASE_URL` as the server.
 
 ## Calendar subscriptions
 

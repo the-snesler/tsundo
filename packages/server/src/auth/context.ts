@@ -6,6 +6,8 @@ declare module "hono" {
   interface ContextVariableMap {
     /** Set by the auth middleware; absent on anonymous catalog requests. */
     user?: AuthUser;
+    /** The session `user` came from, for responses that outlive the request. */
+    sessionId?: string;
   }
 }
 

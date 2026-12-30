@@ -9,8 +9,8 @@ shows (TMDB), and books (Goodreads via its internal endpoints,
 Grimmory-style)**. Local-first: the client writes to an in-browser RxDB
 database that syncs to a thin server, which persists to SQLite, so the
 library works offline and stays consistent across devices. Single-container,
-self-hostable. The server scopes everything to users, though only one
-account can be created so far.
+self-hostable, for one person or a group of friends: every user has a library
+of their own.
 
 ## Architecture & Data Flow
 
@@ -34,10 +34,10 @@ packages/
 ├── client/  @tsundo/client  Vite + React 18 + RxDB (Dexie storage) + Tailwind v4
 │   └── src/
 │       ├── db/
-│       │   ├── database.ts     getDatabase(scope): 'tsundodb' (owner, replicated) or 'tsundodb-guest' (logged-out visitors, never replicated); collections: library_items (synced) + game_metadata/movie_metadata/tv_metadata/book_metadata (local-only card caches)
+│       │   ├── database.ts     getDatabase(scope): one per user ('tsundodb' for the first account `owner`, else 'tsundodb-<user id>'; replicated) or 'tsundodb-guest' (logged-out visitors, never replicated); collections: library_items (synced) + game_metadata/movie_metadata/tv_metadata/book_metadata (local-only card caches)
 │       │   ├── collections.ts  library_items (schema+migrationStrategies+conflictHandler) + the four card caches (schema only — never replicated, so no conflictHandler)
 │       │   ├── gameCards.ts / movieCards.ts / tvCards.ts / bookCards.ts   per-medium card-cache docs + upsert helpers
-│       │   └── replication.ts  startReplication() → /api/sync/<name>/{pull,push,stream}; called only for library_items — card caches are deliberately never passed in
+│       │   └── replication.ts  startReplication(db, session) → /api/sync/<name>/{pull,push,stream}, bound to that session and refusing any other user's database; only library_items — card caches are deliberately never passed in
 │       ├── features/
 │       │   ├── library/Library.tsx   grid of owned items across all media, reads card metadata reactively from the four local caches (renders offline), refreshed over HTTP on mount
 │       │   ├── search/Search.tsx     tabbed search (Games/Movies/TV/Books) against the per-medium /api/*/search endpoints
@@ -48,7 +48,10 @@ packages/
 │       │   └── games/          game-only visuals: GameCover physical-case rendering + platform templates; `selectGameCase()` picks the template key (PC/DOS pick a big box, jewel case, DVD case or modern strip by PC release year)
 │       ├── routes.ts       react-router v7 (framework mode) route config: / , /search, /games/:slug, /movies/:id, /tv/:id, /books/:id, /people/:id, /logbook, /calendar, /lists, /lists/:listId, /recommendations, /settings, catch-all
 │       ├── images.ts       gameImageUrl() (IGDB proxy) + tmdbImageUrl() (direct TMDB CDN); book covers are full URLs loaded directly; coverPlaceholderStyle() decodes card ThumbHashes
-│       ├── auth.ts         bearer-token session auth (localStorage), authFetch() wrapper
+│       ├── session.ts      the signed-in session {token, userId}: one stored value, one in-memory copy per tab
+│       ├── userScope.ts    names of per-user browser storage: databaseName(scope), scopedKey(scope, name)
+│       ├── auth.ts         login/signup/setup/credential requests, authFetch() wrapper
+│       ├── authSession.ts  status checks across retries, tabs and offline starts (which user is shown)
 │       ├── App.tsx, main.tsx, AuthScreen.tsx, index.css (Tailwind v4 theme tokens)
 └── server/  @tsundo/server  Hono on @hono/node-server
     └── src/
@@ -64,7 +67,8 @@ packages/
         │   ├── migrations.ts  numbered Migration[] with a `migrations` bookkeeping table (append-only, never edit shipped ones)
         │   ├── sequence.ts    in-memory per-table monotonic seq counters, primed from MAX(seq) on boot
         │   └── types.ts       Kysely Database interface (snake_case tables); per-medium *MetadataTable carries both card and detail columns, detail columns NULL until first detail fetch
-        ├── auth/   scrypt passwords + sha256-hashed bearer session tokens (index.ts); currentUserId(c) (context.ts)
+        ├── cli.ts     second entry point (dist/cli.js): list-users, reset-password, delete-user
+        ├── auth/   scrypt passwords + sha256-hashed bearer session tokens (index.ts); currentUserId(c) (context.ts); accounts.ts + cli.ts behind the command line, which must not import `db/index.ts` (it creates or renames databases)
         ├── igdb/           IGDB v4 API client (Twitch OAuth2, self-throttle, 401-retry-once); CARD_FIELDS/DETAIL_FIELDS query splitting, best-effort time-to-beat
         ├── tmdb/           TMDB v3 client (static Bearer TMDB_TOKEN, ~100ms self-throttle, 429-retry-once); movie/tv search + card/detail fetches, per-season episode fetches
         ├── goodreads/      Goodreads client (autocomplete search JSON; book data parsed from the public book page's `__NEXT_DATA__` Apollo cache, falling back to internal AppSync GraphQL getBookPageData with a browser User-Agent; 10-min cool-down per route after an AWS WAF challenge; ~1s+jitter throttle; GOODREADS_APPSYNC_KEY / GOODREADS_USER_AGENT env overrides)
@@ -108,6 +112,12 @@ assumedMasterState}`); server validates with zod (`coll.parse`), diffs the
   `${mediaType}:${sourceId}` and the session decides whose copy is meant.
   `library_items` is keyed `(user_id, id)`. `seq` is one counter, and the
   write lock one queue, across all users, so a user's own seqs have gaps.
+  Because ids repeat across users, every sync request also carries `?user=`,
+  the user whose browser database is being synced; the server answers 400
+  without it and 409 when the session is somebody else's.
+- **Revocation** — an open stream checks its session in the database before
+  each event and ping, so one revoked by another request, or by the CLI in
+  another process, gets nothing more and is closed.
 - **Conflict resolution** — deterministic LWW (`shared/src/conflict.ts`):
   newer `updatedAt` wins → tie prefers the deleted doc → stable
   JSON-key-sorted comparison as a final tiebreak. Deletes are soft
@@ -119,6 +129,9 @@ assumedMasterState}`); server validates with zod (`coll.parse`), diffs the
 `users.id` is opaque and permanent (`owner` for an account that predates
 migration 31, random otherwise); usernames change and are unique by
 `username_key`. The first account is made by `/api/auth/setup` and is an admin;
+others sign up at `/api/auth/signup` while `REGISTRATION=open` (default
+`closed`; status reports `registrationOpen`). `shared/src/accounts.ts` has the
+rules for new usernames and passwords, never applied to a login.
 `is_admin` is reported but gates nothing. The auth middleware sets `user` on the
 Hono context, and handlers read it with `currentUserId(c)`, which answers 401
 when a route was mounted outside the gate. Everything a user owns has a
@@ -128,6 +141,26 @@ user. Catalog caches are shared, and workers look each title up once however
 many users own it. `server/src/isolation.test.ts` drives the real app as two
 users holding the same item ids; its route list fails until a new route is
 placed there, so add the matching isolation check with it.
+
+`deleteAccount` clears every table that has a `user_id` column, read from the
+schema. It also records the id in `deleted_users`, and a trigger on each of
+those tables refuses inserts for such an id, so an import in flight cannot write
+a deleted user's rows back. A migration that adds or rebuilds a table with a
+`user_id` must call `refuseDeletedUsers`; `auth/cli.test.ts` fails otherwise.
+
+**In the browser.** Never let one user's data reach another's account:
+
+- A tab acts on its own copy of the session, not on whatever localStorage says.
+  Only `App` changes it: on a sign-in here, or by adopting another tab's change,
+  which remounts everything under a new user id. `authFetch` uses that copy;
+  work that may outlast the session (replication) passes its session explicitly.
+- Anything kept in the browser is filed under the `scope` from
+  `AppOutletContext` (a user id or `guest`): the database, and localStorage
+  through `scopedKey`.
+- A session without a user id is from before ids were remembered. `App` shows
+  the server's answer, or offline the first account's library, and syncs
+  nothing until the server has named the user. `legacyStorage.ts` migrates the
+  old keys.
 
 ### Metadata: card/detail tiers and the offline card caches
 
@@ -339,13 +372,13 @@ Run from the repo root (pnpm workspaces + Turbo):
 - `pnpm test` — Vitest. Real tests live in `packages/shared` (contract/validation/conflict) and `packages/server` (`igdb/rank.test.ts`); all packages run `vitest run` and fail for an empty suite.
 - `pnpm lint` — ESLint across all three packages (TypeScript recommended rules and React hook checks), with zero warnings allowed.
 - `pnpm format` — Prettier across supported repository files; `pnpm format:check` verifies formatting in CI. Uses Prettier defaults and `.prettierignore`.
-- `pnpm seed` (`scripts/seed.mjs`) — claims the first account (password `admin`, the dev convention) against a running server, resolves a mix of real games, movies, TV shows, and books through the server's own per-medium search routes (so seeded items get real cover art), then pushes them through `/api/sync/library_items/push` (the TV seed includes a few `watchedEpisodes`). Card metadata is _not_ pre-warmed by seeding — the client populates its local caches on first `Library.tsx` mount; the very first book/movie cards can take a couple of seconds to appear while the server fetches upstream. Idempotent: re-running skips ids already present. Needs the server up (`pnpm dev`) plus `IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET` and `TMDB_TOKEN` set; targets `http://localhost:$SERVER_PORT` (default 3001) unless `TSUNDO_SERVER_URL` is set; `TSUNDO_PASSWORD` overrides the claimed/expected password.
+- `pnpm seed` (`scripts/seed.mjs`) — claims the first account (password `adminadmin`, the dev convention; set `TSUNDO_PASSWORD=admin` for stacks seeded before passwords needed 8 characters) against a running server, resolves a mix of real games, movies, TV shows, and books through the server's own per-medium search routes (so seeded items get real cover art), then pushes them through `/api/sync/library_items/push` (the TV seed includes a few `watchedEpisodes`). Card metadata is _not_ pre-warmed by seeding — the client populates its local caches on first `Library.tsx` mount; the very first book/movie cards can take a couple of seconds to appear while the server fetches upstream. Idempotent: re-running skips ids already present. Needs the server up (`pnpm dev`) plus `IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET` and `TMDB_TOKEN` set; targets `http://localhost:$SERVER_PORT` (default 3001) unless `TSUNDO_SERVER_URL` is set; `TSUNDO_PASSWORD` overrides the claimed/expected password.
 - `pnpm screenshot [path] [route]` (`scripts/screenshot.mjs`) — opens the client in headless Chromium (Playwright), signs in if needed, waits for the library grid (or empty state) to settle, optionally navigates to `route` (e.g. `/lists/dropped?type=game`), and saves a PNG (default `scripts/screenshot.png`). Needs the client up too; targets `http://localhost:$CLIENT_PORT` (default 5173) unless `TSUNDO_CLIENT_URL` is set; `TSUNDO_PASSWORD` overrides the expected password.
 
 Typical flow for a task that needs to look at the UI: `pnpm dev` in the
 background, then `pnpm seed`, then `pnpm screenshot [path]`.
 
-Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|typecheck`); server also has `pnpm start` (`node dist/index.js`, runs the built output).
+Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|typecheck`); server also has `pnpm start` (`node dist/index.js`, runs the built output) and `pnpm cli <command>` (account commands from source).
 
 ## Code Conventions & Common Patterns
 
@@ -356,12 +389,12 @@ Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|type
 - **Error handling.** Hono handlers return `c.json({ error: "..." }, status)` for expected 4xx cases rather than throwing; unexpected errors bubble to a 500. Server-internal helpers throw descriptive `Error`s (e.g. `"IGDB rate limit exceeded"`, `"Postgres is not implemented yet"`).
 - **Async.** `async`/`await` throughout; no raw `.then()` chains except isolated cases (`Promise.withResolvers()` for the IGDB throttle queue and scrypt promisification).
 - **Migrations are append-only.** `db/migrations.ts` is a numbered `Migration[]` array bookkept in a `migrations` table — add a new numbered entry, never edit a shipped one (contrast with RxDB's `migrationStrategies`, which is a separate, currently-empty seam in `shared/src/schema.ts`).
-- **Shelfie → Tsundo rename shims.** The app was called Shelfie. Two one-time shims keep old installs working: `server/src/db/index.ts` `adoptLegacyDatabase()` renames a leftover `shelfie.sqlite` (+ WAL/SHM) in `DATA_DIR`, and `client/src/legacyStorage.ts` (first import in `entry.client.tsx`) moves `shelfie.*`/`shelfie:*` localStorage keys to `tsundo`. The old `shelfiedb` IndexedDB is not migrated: the owner database re-pulls from the server. Keep every other identifier on the `tsundo` name.
+- **Shelfie → Tsundo rename shims.** The app was called Shelfie. Two one-time shims keep old installs working: `server/src/db/index.ts` `adoptLegacyDatabase()` renames a leftover `shelfie.sqlite` (+ WAL/SHM) in `DATA_DIR`, and `client/src/legacyStorage.ts` (first import in `entry.client.tsx`) moves `shelfie.*`/`shelfie:*` localStorage keys to `tsundo` (and then to their per-user places). The old `shelfiedb` IndexedDB is not migrated: the owner database re-pulls from the server. Keep every other identifier on the `tsundo` name.
 - **State management (client).** No global store, no React Query. RxDB is the reactive data layer (`collection.find().$` subscriptions via `useEffect`); everything else is local `useState`/`useEffect` per feature screen, with a `let active = true` unmount guard pattern on async effects.
 - **Scrolling and long lists (client).** The document scrolls, not App's `<main>` (the sidebar and phone header are `sticky`), so react-router's `<ScrollRestoration />` in `root.tsx` restores positions on back/forward. Don't add inner scroll containers for whole pages. Window any list that can grow with the library (the logbook feed is the reference) with `useWindowListVirtualizer` from `components/virtualList.ts` (`@tanstack/react-virtual`'s window virtualizer, measured rows, `scrollMargin` for content above the list) instead of rendering every row.
 - **Routing (client).** react-router v7 **framework mode** (`@react-router/dev`): file-route config in `src/routes.ts` (`index`/`route`/`layout` helpers), typegen via `react-router typegen` (wired into the `typecheck` script). Routes: `/`, `/search`, `/games/:slug`, `/movies/:id`, `/tv/:id`, `/books/:id`, `/people/:id`, `/logbook`, `/calendar` (`?month=YYYY-MM`), `/lists`, `/lists/:listId` (`?type=&view=&sort=&dir=&group=`), `/recommendations`, `/settings`, catch-all → `/`.
 - **Adding a media type.** Widen `MEDIA_TYPES` + zod, add per-media label/subset entries in `features/media/status.ts` and `LOG_FORMATS_BY_MEDIA`, add shared card/detail DTOs, a server client + `<medium>/routes.ts` + metadata table migration, a client `*Cards.ts` cache + collection, a detail screen + route, a Search tab, and Library href/caption/refresh branches. Statuses themselves need no schema bump.
-- **Auth (client).** Never call bare `fetch` for `/api/*` — use `authFetch()` (`auth.ts`), which attaches the bearer token and treats a 401 (not 403) as session loss, dispatching a `tsundo-auth-lost` window event.
+- **Auth (client).** Never call bare `fetch` for `/api/*` — use `authFetch()` (`auth.ts`), which attaches the tab's bearer token and treats a 401 (not 403) as session loss (`onSessionLost` in `session.ts`).
 - **RxDB doc mutation.** Use `item.incrementalPatch({...})` for updates (see `media/LogModal.tsx`), not manual field assignment — mirrors the "bump-then-remove" style needed for RxDB revisions to stay consistent with LWW conflict resolution.
 
 ## Important Files
@@ -379,7 +412,7 @@ Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|type
 - `packages/client/src/features/media/libraryActions.ts` — `LogTarget` + `newLibraryItem()`, the single choke point every add-to-library path goes through.
 - `packages/client/src/db/replication.ts` — client-side RxDB replication wiring against the sync routes.
 - `packages/client/src/auth.ts` — `authFetch()`, the required wrapper for all authenticated client requests.
-- `.env` (root, gitignored) — `IGDB_CLIENT_ID` / `IGDB_CLIENT_SECRET` / `TMDB_TOKEN` (TMDB API Read Access Token, Bearer). Optional: `GOODREADS_APPSYNC_KEY` (overrides the built-in AppSync api key if Goodreads rotates it) and `GOODREADS_USER_AGENT` (the browser User-Agent sent on the AppSync fallback, for when the built-in one ages out). Server also reads `SERVER_PORT` (falls back to `PORT`), `DATABASE_URL`, `DATA_DIR`, `STATIC_DIR`; client (`vite.config.ts`) reads `CLIENT_PORT` and `SERVER_PORT` for its own port and proxy target (all optional, sensible defaults). `.env.example` (root, committed) is the template — `cp .env.example .env` and fill in real values.
+- `.env` (root, gitignored) — `IGDB_CLIENT_ID` / `IGDB_CLIENT_SECRET` / `TMDB_TOKEN` (TMDB API Read Access Token, Bearer). Optional: `GOODREADS_APPSYNC_KEY` (overrides the built-in AppSync api key if Goodreads rotates it) and `GOODREADS_USER_AGENT` (the browser User-Agent sent on the AppSync fallback, for when the built-in one ages out). Server also reads `REGISTRATION` (`closed`, the default, or `open`; anything else fails boot), `SERVER_PORT` (falls back to `PORT`), `DATABASE_URL`, `DATA_DIR`, `STATIC_DIR`; client (`vite.config.ts`) reads `CLIENT_PORT` and `SERVER_PORT` for its own port and proxy target (all optional, sensible defaults). `.env.example` (root, committed) is the template — `cp .env.example .env` and fill in real values.
 - `turbo.json` — task graph (`build`/`typecheck`/`lint` depend on `^build`; `test`/`dev` don't) + `globalPassThroughEnv` (the allowlist that lets `SERVER_PORT`/`DATA_DIR`/API keys reach tasks under Turbo 2 strict env mode).
 
 ## Runtime/Tooling Preferences
@@ -395,7 +428,7 @@ Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|type
 ## Testing & QA
 
 - **Framework:** Vitest, hoisted once as a root devDependency, invoked per-package as `vitest run`. No `vitest.config.*` anywhere — defaults pick up colocated `*.test.ts` files.
-- **Coverage today:** `packages/shared` — `conflict.test.ts` (LWW resolution + equality), `validation.test.ts` (zod bounds/regex/enum checks incl. mediaType/watchedEpisodes), `contract.test.ts` (zod ↔ RxDB schema field alignment + migration strategies, the shared-contract guardrail); `packages/server` — `isolation.test.ts` (two users against every user-scoped route, feed, stream and worker), `db/migrations.test.ts` (upgrading a populated database), plus colocated suites per area. Client tests cover CSV import, calendar helpers, library sorting/progress, auth races, card-cache lifecycle, and recommendation ranking. Empty suites fail.
+- **Coverage today:** `packages/shared` — `conflict.test.ts` (LWW resolution + equality), `validation.test.ts` (zod bounds/regex/enum checks incl. mediaType/watchedEpisodes), `contract.test.ts` (zod ↔ RxDB schema field alignment + migration strategies, the shared-contract guardrail); `packages/server` — `isolation.test.ts` (two users against every user-scoped route, feed, stream and worker), `auth/signup.test.ts`, `auth/cli.test.ts` (the CLI beside a running server), `db/migrations.test.ts` (upgrading a populated database), plus colocated suites per area. Client tests cover CSV import, calendar helpers, library sorting/progress, auth races, replication staying bound to its user, card-cache lifecycle, and recommendation ranking. Empty suites fail.
 - **Running tests:** `pnpm test` (all packages via Turbo) or `pnpm --filter @tsundo/shared test` for just shared.
 - **Manual/visual verification:** for client-visible changes, prefer the `pnpm seed` + `pnpm screenshot` flow over writing new tests from scratch — it exercises the real auth + sync + IGDB path against a running dev instance and is the fastest way to confirm a UI change actually rendered.
 - When adding tests for new shared-contract fields, follow the existing pattern: extend `validation.test.ts` for the zod boundary, `contract.test.ts` for schema/zod alignment, and `conflict.test.ts` if the field affects conflict resolution.

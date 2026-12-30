@@ -37,8 +37,8 @@ function replacePrefix(
  *  `library/useLibraryData.ts`, which only holds unfinished items. */
 let cachedItems: RxDocument<LibraryItem>[] = [];
 let cachedCards: Map<string, CardMeta> = new Map();
-/** The database the snapshot came from. Owner and guest shelves live in
- *  separate databases, so a sign-out must never paint the owner's items. */
+/** The database the snapshot came from. Each user's shelf and the guest one live in
+ *  separate databases, so a sign-out must never paint a user's items. */
 let cachedDb: TsundoDatabase | null = null;
 
 function resetSnapshotFor(db: TsundoDatabase): void {
