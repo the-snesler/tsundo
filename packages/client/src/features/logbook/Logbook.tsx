@@ -2,7 +2,7 @@ import type { LibraryItem, MediaType } from "@tsundo/shared";
 import { momentDay, parseEpisodeKey } from "@tsundo/shared";
 import type { RxDocument } from "rxdb";
 import { memo, useEffect, useMemo, useState } from "react";
-import { useOutletContext, useSearchParams } from "react-router";
+import { Link, useOutletContext, useSearchParams } from "react-router";
 import type { AppOutletContext } from "../../App";
 import { useWindowListVirtualizer } from "../../components/virtualList";
 import type { GameCardDoc } from "../../db/gameCards";
@@ -27,6 +27,8 @@ import {
   feedRows,
   type LogEntry,
 } from "./logbookFeed";
+import { useToday } from "../media/useToday";
+import { latestEdition } from "../tsundone/edition";
 import type { CardMeta } from "../media/useLibraryData";
 import {
   cardCover,
@@ -339,6 +341,9 @@ export default function Logbook() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [db, loggedKey]);
 
+  const today = useToday();
+  const edition = useMemo(() => latestEdition(items, today), [items, today]);
+
   const { completionEntries, feedEntries } = useMemo(() => {
     const completion: Extract<LogEntry<LibraryDoc>, { kind: "completion" }>[] =
       [];
@@ -433,7 +438,17 @@ export default function Logbook() {
             </button>
           </div>
         </div>
-        <MediaFilter type={type} counts={typeCounts} />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <MediaFilter type={type} counts={typeCounts} />
+          {edition !== null && (
+            <Link
+              to={`/tsundone/${edition}`}
+              className="font-display text-accent hover:underline"
+            >
+              Tsundone {edition}
+            </Link>
+          )}
+        </div>
       </header>
       {tab === "logbook" ? (
         <LogbookList entries={visibleFeed} cards={cards} type={type} />

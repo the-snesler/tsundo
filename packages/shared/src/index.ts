@@ -78,6 +78,7 @@ export type {
   TvAiring,
   TvLastAiring,
   TvScheduledEpisode,
+  TvRuntimes,
 } from "./tv.js";
 export {
   TV_SEASON_GRACE_DAYS,

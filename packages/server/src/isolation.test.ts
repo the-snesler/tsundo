@@ -295,6 +295,7 @@ describe("route coverage", () => {
       ),
       "GET /api/movies/by-id/:id/watch",
       "GET /api/tv/by-id/:id/watch",
+      "GET /api/tv/runtimes",
       "GET /api/tv/schedule",
     ];
     expect([...routes].sort()).toEqual(

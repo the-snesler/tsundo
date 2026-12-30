@@ -58,6 +58,133 @@
   }
 
   /*
+   * The year in review (features/tsundone). Every slide paints the wall a
+   * different color by swapping the theme tokens; the walnut ledge stays.
+   * The --medium-* chart colors are validated for color-vision separation, in
+   * MEDIA_ORDER, on the walls that carry a chart by medium (months, hours).
+   */
+  .tsundone {
+    --medium-movie: #c98a1e;
+    --medium-book: #4a8fdc;
+    --medium-tv: #d4604a;
+    --medium-game: #2a9d80;
+    background-image: radial-gradient(
+      120% 80% at 50% -10%,
+      rgb(255 240 210 / 0.1),
+      transparent 65%
+    );
+    transition: background-color 0.6s ease-out;
+  }
+
+  .tsundone[data-slide="months"],
+  .tsundone[data-slide="top"] {
+    --color-ink: #2a1a12;
+    --color-muted: #6b5140;
+    --color-divider: #d8c4a0;
+    --color-well: #ead9b8;
+    --color-bg: #f5e8d0;
+    --color-accent: #a63d22;
+    --color-accent-ink: #fdf3df;
+    --medium-movie: #b0720c;
+    --medium-book: #2f6cb8;
+    --medium-tv: #b8432c;
+    --medium-game: #00866a;
+  }
+
+  .tsundone[data-slide="top"] {
+    --color-bg: #e5a93c;
+    --color-muted: #573a14;
+    --color-divider: #bd8524;
+    --color-well: #d3962c;
+    --color-accent: #8a2413;
+  }
+
+  .tsundone[data-slide="hours"] {
+    --color-bg: #1a1d45;
+    --color-muted: #b4b6da;
+    --color-divider: #373b72;
+    --color-well: #262a5c;
+    --color-accent: #f5b94c;
+  }
+
+  .tsundone[data-slide="spent"] {
+    --color-bg: #0f4431;
+    --color-ink: #f2efd9;
+    --color-muted: #b3ccb6;
+    --color-divider: #2b6650;
+    --color-well: #0b3526;
+    --color-accent: #f7b94f;
+  }
+
+  .tsundone[data-slide="odd"] {
+    --color-bg: #6b1f22;
+    --color-muted: #e3b9ab;
+    --color-divider: #92444a;
+    --color-well: #531518;
+    --color-accent: #f7b765;
+  }
+
+  .tsundone[data-slide="persona"] {
+    --color-bg: #46274f;
+    --color-muted: #d0b6d3;
+    --color-divider: #6b4875;
+    --color-well: #371d3f;
+    --color-accent: #f5a883;
+  }
+
+  .tsundone[data-slide="tsundont"] {
+    --color-bg: #100c0a;
+  }
+
+  .tsundone[data-slide="share"] {
+    --color-bg: #a8452a;
+    --color-ink: #fdf3df;
+    --color-muted: #f6d5bf;
+    --color-divider: #c96f50;
+    --color-well: #8b3620;
+    --color-accent: #fbd07a;
+  }
+
+  /* Hours nobody logged, estimated: striped, so they never pass for real. */
+  .tsundone-guess {
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in oklch, var(--color-accent) 55%, var(--color-bg)) 0 5px,
+      transparent 5px 11px
+    );
+  }
+
+  .library-card {
+    color: #33231a;
+    background: #f7ecd6;
+    border-radius: 6px 6px 0 0;
+    box-shadow: var(--content-elevated-shadow);
+  }
+
+  /* Appears late, so a library that is still loading isn't called empty. */
+  .tsundone-late {
+    animation: tsundone-late 0.3s 0.8s ease-out backwards;
+  }
+
+  /* Its parcel on the Home shelf: kraft paper, brass twine. */
+  .parcel {
+    --twine: oklch(0.42 0.1 28);
+    color: oklch(0.25 0.04 50);
+    border-radius: 3px;
+    background:
+      linear-gradient(var(--twine), var(--twine)) 4rem 0 / 4px 100% no-repeat,
+      linear-gradient(var(--twine), var(--twine)) 0 50% / 5.5rem 4px no-repeat,
+      linear-gradient(
+        105deg,
+        oklch(0.72 0.07 68),
+        oklch(0.66 0.075 64) 45%,
+        oklch(0.7 0.07 67) 46%,
+        oklch(0.63 0.075 62)
+      );
+    box-shadow: var(--content-base-shadow);
+  }
+
+  /*
    * Ambient room light: a soft lamp glow from the top, vignetting toward the
    * edges. Applied to the main content column.
    */
@@ -442,5 +569,11 @@
   to {
     transform: translateY(-12px) scale(1.15);
     filter: drop-shadow(0 0 22px var(--color-accent));
+  }
+}
+
+@keyframes tsundone-late {
+  from {
+    opacity: 0;
   }
 }

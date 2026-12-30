@@ -298,6 +298,29 @@ function BrowsingApp({
   if (!authenticated && /^\/settings\/?$/.test(location.pathname))
     return <Navigate to="/" replace />;
 
+  const outlet = (
+    <Outlet
+      context={
+        {
+          db,
+          scope,
+          settings,
+          setSettings: (update) =>
+            setSettings((current) =>
+              typeof update !== "function"
+                ? update
+                : current && update(current),
+            ),
+          authenticated,
+          requestLogin,
+        } satisfies AppOutletContext
+      }
+    />
+  );
+
+  // The year in review fills the screen, without the app around it.
+  if (/^\/tsundone(\/|$)/.test(location.pathname)) return outlet;
+
   return (
     // The document scrolls, not <main>, so react-router's <ScrollRestoration />
     // restores positions on back/forward; the sidebar and phone header stick.
@@ -326,23 +349,7 @@ function BrowsingApp({
       />
       {/* A grid, so pages' `min-h-full` resolves against the stretched row. */}
       <main className="room-light grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)]">
-        <Outlet
-          context={
-            {
-              db,
-              scope,
-              settings,
-              setSettings: (update) =>
-                setSettings((current) =>
-                  typeof update !== "function"
-                    ? update
-                    : current && update(current),
-                ),
-              authenticated,
-              requestLogin,
-            } satisfies AppOutletContext
-          }
-        />
+        {outlet}
       </main>
     </div>
   );
