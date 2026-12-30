@@ -1,6 +1,10 @@
 import type { TvAiring, TvSeason } from "@tsundo/shared";
 import { describe, expect, it } from "vitest";
-import { nextEpisodeExpired, scheduleForShow } from "./schedule.js";
+import {
+  episodeRuntimes,
+  nextEpisodeExpired,
+  scheduleForShow,
+} from "./schedule.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -95,5 +99,24 @@ describe("scheduleForShow", () => {
     expect(
       scheduleForShow(7, [], airing("2026-10-15"), "2026-10-01", "2026-10-31"),
     ).toHaveLength(1);
+  });
+});
+
+describe("episodeRuntimes", () => {
+  it("keys known lengths by episode and leaves out unknown ones", () => {
+    expect(
+      episodeRuntimes([
+        {
+          seasonNumber: 1,
+          name: "Season 1",
+          airDate: null,
+          posterPath: null,
+          episodes: [
+            { ...airing("2026-01-01", 1, 1), runtime: 24 },
+            { ...airing("2026-01-08", 1, 2), runtime: null },
+          ],
+        },
+      ]),
+    ).toEqual({ s1e1: 24 });
   });
 });

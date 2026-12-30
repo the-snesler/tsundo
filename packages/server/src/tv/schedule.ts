@@ -1,4 +1,5 @@
 import type { TvAiring, TvScheduledEpisode, TvSeason } from "@tsundo/shared";
+import { episodeKey } from "@tsundo/shared";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -57,6 +58,17 @@ export function scheduleForShow(
     if (!byKey.has(key)) byKey.set(key, { tmdbId, ...next });
   }
   return [...byKey.values()];
+}
+
+/** Episode key → minutes, for a cached catalog's episodes of known length. */
+export function episodeRuntimes(
+  seasons: readonly TvSeason[],
+): Record<string, number> {
+  const runtimes: Record<string, number> = {};
+  for (const { episodes } of seasons)
+    for (const { seasonNumber, episodeNumber, runtime } of episodes)
+      if (runtime) runtimes[episodeKey(seasonNumber, episodeNumber)] = runtime;
+  return runtimes;
 }
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;

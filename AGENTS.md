@@ -44,10 +44,11 @@ packages/
 │       │   ├── detail/GameDetail.tsx | MovieDetail.tsx | TvDetail.tsx | BookDetail.tsx   per-medium detail screens on the shared DetailScreen frame (loading/not-found/hero/activity); each warms its card cache on load. TvDetail owns episode tracking (TvEpisodes rail/list, episodeProgress.ts aired/next-up rules). Movie/TV pages add WatchRail (where to watch, fetched separately in the browser's region, watchRegion.ts).
 │       │   ├── demo/           guest-only demo shelf: DEMO_ITEMS plan + bundled demoCards.json fixture (scripts/demo-fixture.mjs), GuestEmptyShelf/GuestShelfNotice
 │       │   ├── lists/          automatic lists (/lists index + /lists/:id shelf/list view): predicate-defined, never stored or synced
+│       │   ├── tsundone/       the year in review ("Tsundone 2026"): full-screen /tsundone/:year story, Home parcel, share card
 │       │   ├── media/          the shared item-editing layer: per-media status labels/subsets (status.ts), LogTarget + newLibraryItem (libraryActions.ts), StatusControl/LogPopover/LogModal/useLogPopover, MediaCover
 │       │   ├── profile/        /u/:username, a user's public logbook (works signed out); rows shared with the Logbook through logbook/EntryRow.tsx. Build links with `profileHref()`: old usernames can hold any character
 │       │   └── games/          game-only visuals: GameCover physical-case rendering + platform templates; `selectGameCase()` picks the template key (PC/DOS pick a big box, jewel case, DVD case or modern strip by PC release year)
-│       ├── routes.ts       react-router v7 (framework mode) route config: / , /search, /games/:slug, /movies/:id, /tv/:id, /books/:id, /people/:id, /logbook, /u/:username, /calendar, /lists, /lists/:listId, /recommendations, /settings, catch-all
+│       ├── routes.ts       react-router v7 (framework mode) route config: / , /search, /games/:slug, /movies/:id, /tv/:id, /books/:id, /people/:id, /logbook, /tsundone/:year?, /u/:username, /calendar, /lists, /lists/:listId, /recommendations, /settings, catch-all
 │       ├── images.ts       gameImageUrl() (IGDB proxy) + tmdbImageUrl() (direct TMDB CDN); book covers are full URLs loaded directly; coverPlaceholderStyle() decodes card ThumbHashes
 │       ├── session.ts      the signed-in session {token, userId}: one stored value, one in-memory copy per tab
 │       ├── userScope.ts    names of per-user browser storage: databaseName(scope), scopedKey(scope, name)
@@ -363,6 +364,27 @@ View state lives in the URL, falling back to a per-list `localStorage`
 preference, then the list's defaults (`listViewState.ts`). Home's section
 headers link to the matching group list ("See all").
 
+**Tsundone (year in review).** `features/tsundone/buildTsundone.ts` turns
+the whole library plus the card caches into an ordered list of slides for
+one year, computed client-side (viewer's local days, no schema or sync)
+and leaving out any slide without enough data. Episode days are
+split by the span of their timestamps into real binges and bulk-marking
+("paperwork"); completions dated 1970 are import placeholders and never
+count. `clock.ts` collects what has a trustworthy clock time (finishes,
+episodes, game/book progress updates): it skips bulk runs and any activity
+whose id contains `:`, which only server-side writers produce, since those
+carry the import's run time. `timeSpent.ts` keeps logged hours apart from IGDB
+estimates; episode lengths come from `GET /api/tv/runtimes?ids=`, a cache-only
+read of the stored catalogs. `persona.ts` scores habits against thresholds.
+Each slide repaints the theme tokens via `[data-slide]` in `index.css`,
+including the validated `--medium-*` chart colors. `?slide=rate` is the
+rate-the-unrated flow, the only part that writes. `edition.ts` owns which years have an edition and when the Home
+parcel shows (December 26 to January 31); the Logbook always links the
+latest one. `App.tsx` renders this route without the sidebar. The share card
+(`shareCard.ts`) draws spines in cover-hash colors, not covers, because
+cross-origin images would block exporting the canvas. Copy teases the pile,
+never the owner's taste.
+
 ## Key Directories
 
 - `packages/shared/src` — canonical doc types, RxDB schema, zod validation, conflict handler. Touch this first when the `LibraryItem` shape changes.
@@ -405,7 +427,7 @@ Per-package equivalents also exist (`packages/<pkg>` + `pnpm dev|build|test|type
 - **Shelfie → Tsundo rename shims.** The app was called Shelfie. Two one-time shims keep old installs working: `server/src/db/index.ts` `adoptLegacyDatabase()` renames a leftover `shelfie.sqlite` (+ WAL/SHM) in `DATA_DIR`, and `client/src/legacyStorage.ts` (first import in `entry.client.tsx`) moves `shelfie.*`/`shelfie:*` localStorage keys to `tsundo` (and then to their per-user places). The old `shelfiedb` IndexedDB is not migrated: the owner database re-pulls from the server. Keep every other identifier on the `tsundo` name.
 - **State management (client).** No global store, no React Query. RxDB is the reactive data layer (`collection.find().$` subscriptions via `useEffect`); everything else is local `useState`/`useEffect` per feature screen, with a `let active = true` unmount guard pattern on async effects.
 - **Scrolling and long lists (client).** The document scrolls, not App's `<main>` (the sidebar and phone header are `sticky`), so react-router's `<ScrollRestoration />` in `root.tsx` restores positions on back/forward. Don't add inner scroll containers for whole pages. Window any list that can grow with the library (the logbook feed is the reference) with `useWindowListVirtualizer` from `components/virtualList.ts` (`@tanstack/react-virtual`'s window virtualizer, measured rows, `scrollMargin` for content above the list) instead of rendering every row.
-- **Routing (client).** react-router v7 **framework mode** (`@react-router/dev`): file-route config in `src/routes.ts` (`index`/`route`/`layout` helpers), typegen via `react-router typegen` (wired into the `typecheck` script). Routes: `/`, `/search`, `/games/:slug`, `/movies/:id`, `/tv/:id`, `/books/:id`, `/people/:id`, `/logbook`, `/u/:username`, `/calendar` (`?month=YYYY-MM`), `/lists`, `/lists/:listId` (`?type=&view=&sort=&dir=&group=`), `/recommendations`, `/settings`, catch-all → `/`.
+- **Routing (client).** react-router v7 **framework mode** (`@react-router/dev`): file-route config in `src/routes.ts` (`index`/`route`/`layout` helpers), typegen via `react-router typegen` (wired into the `typecheck` script). Routes: `/`, `/search`, `/games/:slug`, `/movies/:id`, `/tv/:id`, `/books/:id`, `/people/:id`, `/logbook`, `/tsundone/:year?` (`?slide=`), `/u/:username`, `/calendar` (`?month=YYYY-MM`), `/lists`, `/lists/:listId` (`?type=&view=&sort=&dir=&group=`), `/recommendations`, `/settings`, catch-all → `/`.
 - **Adding a media type.** Widen `MEDIA_TYPES` + zod, add per-media label/subset entries in `features/media/status.ts` and `LOG_FORMATS_BY_MEDIA`, add shared card/detail DTOs, a server client + `<medium>/routes.ts` + metadata table migration, a client `*Cards.ts` cache + collection, a detail screen + route, a Search tab, and Library href/caption/refresh branches. Statuses themselves need no schema bump.
 - **Auth (client).** Never call bare `fetch` for `/api/*` — use `authFetch()` (`auth.ts`), which attaches the tab's bearer token and treats a 401 (not 403) as session loss (`onSessionLost` in `session.ts`).
 - **RxDB doc mutation.** Use `item.incrementalPatch({...})` for updates (see `media/LogModal.tsx`), not manual field assignment — mirrors the "bump-then-remove" style needed for RxDB revisions to stay consistent with LWW conflict resolution.
