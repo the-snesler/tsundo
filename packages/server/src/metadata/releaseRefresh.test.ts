@@ -69,6 +69,7 @@ async function own(
     .insertInto("library_items")
     .values(
       libraryItemDocToRow(
+        "u1",
         {
           id: `${mediaType}:${sourceId}`,
           mediaType,

@@ -103,6 +103,7 @@ export { DEFAULT_LIBRARY_THEME, LIBRARY_THEMES } from "./settings.js";
 export type {
   LibraryTheme,
   OwnerPreferences,
+  AuthUser,
   OwnerSettings,
 } from "./settings.js";
 

@@ -53,10 +53,10 @@ function makeCollection(
     async fetchSince() {
       return [];
     },
-    async fetchById(id) {
+    async fetchById(_userId, id) {
       return store.get(id)?.doc ?? null;
     },
-    async upsert(doc, seq) {
+    async upsert(_userId, doc, seq) {
       upsertCalls.push({ doc, seq });
       store.set(doc.id, { doc, seq });
     },
@@ -69,7 +69,7 @@ function collectEvents(name: string): {
   stop: () => void;
 } {
   const events: SyncEvent[] = [];
-  const stop = onChange(name, (event) => {
+  const stop = onChange(name, "u1", (event) => {
     events.push(event);
   });
   return { events, stop };
@@ -83,7 +83,7 @@ describe("push", () => {
       const rows: PushRow<ReplicatedLibraryItem>[] = [
         { newDocumentState: base, assumedMasterState: undefined },
       ];
-      const conflicts = await push(coll, rows);
+      const conflicts = await push(coll, "u1", rows);
 
       expect(conflicts).toEqual([]);
       expect(coll.upsertCalls).toHaveLength(1);
@@ -102,7 +102,7 @@ describe("push", () => {
     const coll = makeCollection(uniqueName());
     const { events, stop } = collectEvents(coll.name);
     try {
-      const firstConflicts = await push(coll, [
+      const firstConflicts = await push(coll, "u1", [
         { newDocumentState: base, assumedMasterState: undefined },
       ]);
       expect(firstConflicts).toEqual([]);
@@ -113,7 +113,7 @@ describe("push", () => {
         progressValue: 20,
         updatedAt: 20,
       };
-      const secondConflicts = await push(coll, [
+      const secondConflicts = await push(coll, "u1", [
         { newDocumentState: updated, assumedMasterState: base },
       ]);
 
@@ -134,7 +134,7 @@ describe("push", () => {
     const coll = makeCollection(uniqueName());
     const { events, stop } = collectEvents(coll.name);
     try {
-      await push(coll, [
+      await push(coll, "u1", [
         { newDocumentState: base, assumedMasterState: undefined },
       ]);
       expect(coll.upsertCalls).toHaveLength(1);
@@ -148,7 +148,7 @@ describe("push", () => {
         progressValue: 5,
         updatedAt: 30,
       };
-      const conflicts = await push(coll, [
+      const conflicts = await push(coll, "u1", [
         { newDocumentState: clientNew, assumedMasterState: staleAssumed },
       ]);
 
@@ -164,13 +164,13 @@ describe("push", () => {
     const coll = makeCollection(uniqueName());
     const { events, stop } = collectEvents(coll.name);
     try {
-      await push(coll, [
+      await push(coll, "u1", [
         { newDocumentState: base, assumedMasterState: undefined },
       ]);
       expect(coll.upsertCalls).toHaveLength(1);
 
       const raceDoc: ReplicatedLibraryItem = { ...base, progressValue: 42 };
-      const conflicts = await push(coll, [
+      const conflicts = await push(coll, "u1", [
         { newDocumentState: raceDoc, assumedMasterState: null },
       ]);
 
@@ -191,7 +191,7 @@ describe("push", () => {
         id: "game:99",
         sourceId: "99",
       };
-      await push(coll, [
+      await push(coll, "u1", [
         { newDocumentState: other, assumedMasterState: undefined },
       ]);
       expect(coll.upsertCalls).toHaveLength(1);
@@ -211,7 +211,7 @@ describe("push", () => {
         updatedAt: 20,
       };
 
-      const conflicts = await push(coll, [
+      const conflicts = await push(coll, "u1", [
         { newDocumentState: cleanWrite, assumedMasterState: null },
         {
           newDocumentState: conflictingNew,
@@ -239,7 +239,7 @@ describe("push", () => {
     const invalid: ReplicatedLibraryItem = { ...base, rating: 99 };
 
     await expect(
-      push(coll, [
+      push(coll, "u1", [
         { newDocumentState: invalid, assumedMasterState: undefined },
       ]),
     ).rejects.toThrow();
@@ -259,7 +259,7 @@ describe("push", () => {
       }));
 
       for (const doc of docs) {
-        const conflicts = await push(coll, [
+        const conflicts = await push(coll, "u1", [
           { newDocumentState: doc, assumedMasterState: undefined },
         ]);
         expect(conflicts).toEqual([]);
@@ -283,7 +283,7 @@ describe("push", () => {
     };
     const { events, stop } = collectEvents(coll.name);
     try {
-      const conflicts = await push(coll, [
+      const conflicts = await push(coll, "u1", [
         {
           newDocumentState: { ...base, title: "" },
           assumedMasterState: undefined,
