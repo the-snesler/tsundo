@@ -139,6 +139,24 @@ revoking it takes up to five minutes to stop the old one. Anyone who reads
 your site's source can see the URL. Fetch it from your site's build step or
 server instead if you want to keep it hidden.
 
+## Public profiles
+
+`/u/<username>` shows a user's name and their latest 200 logbook entries to
+anyone, signed in or not. It has exactly what the feed has, and is controlled
+by “Public profile” in the same settings section. It is on for a newly created
+feed and off for feeds created before profiles existed. A replacement feed URL
+leaves it as it was, and revoking the feed hides it.
+
+Unlike the feed's URL, a profile's address is no secret: it is the username, in
+any case. Changing your username changes the address. Hiding a profile works
+from the next request. A hidden profile, a user without a feed and a name nobody
+has all give the same 404.
+
+The page reads `GET /api/public/profile/<username>?tz=<zone>`, which returns
+`{ "username", "entries" }` with the feed's entries. Changes to your library show
+at once; a renamed title or new cover can take a minute. It is limited to sixty requests per minute per client address,
+and like the feed it can be fetched from any origin.
+
 ## Apprise reminders
 
 Run an [Apprise API server](https://appriseit.com/api/) reachable from Tsundo's

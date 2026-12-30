@@ -193,8 +193,10 @@ describe("migration 31: users", () => {
     ]);
     for (const [table, before] of Object.entries(POPULATED)) {
       const expected = before.map((row) => {
-        const kept = { user_id: "owner", ...row };
-        if (SINGLE_ROW.includes(table)) delete (kept as Row).id;
+        const kept: Row = { user_id: "owner", ...row };
+        // Migration 33: a feed from before profiles does not publish one.
+        if (table === "logbook_feed") kept.profile_enabled = 0;
+        if (SINGLE_ROW.includes(table)) delete kept.id;
         return kept;
       });
       const actual = await all(table);

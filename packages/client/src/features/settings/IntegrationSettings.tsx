@@ -1,6 +1,9 @@
-import type { NotificationSettings } from "@tsundo/shared";
+import type { LogbookFeedSettings, NotificationSettings } from "@tsundo/shared";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Link, useOutletContext } from "react-router";
+import type { AppOutletContext } from "../../App";
 import { authFetch } from "../../auth";
+import { profileHref } from "../profile/profileLinks";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await authFetch(path, init);
@@ -20,12 +23,14 @@ interface SecretUrlSettings {
   createdAt: number | null;
 }
 
-function SecretUrlSection({
+function SecretUrlSection<T extends SecretUrlSettings>({
   title,
   settingsPath,
   description,
   noun,
   revokedMessage,
+  onChange,
+  renderActive,
   children,
 }: {
   title: string;
@@ -34,17 +39,26 @@ function SecretUrlSection({
   /** e.g. "calendar subscription", used in labels and messages. */
   noun: string;
   revokedMessage: string;
+  /** Called with the new settings after each change made here. */
+  onChange?: (settings: T) => void;
+  /** Extra controls while the URL is active; `patch` saves a change to its
+   *  settings, and `busy` is set while any change is being saved. */
+  renderActive?: (
+    settings: T,
+    patch: (changes: Partial<T>) => void,
+    busy: boolean,
+  ) => ReactNode;
   /** Extra content shown with a freshly revealed URL. */
   children?: (url: string) => ReactNode;
 }) {
-  const [settings, setSettings] = useState<SecretUrlSettings | null>(null);
+  const [settings, setSettings] = useState<T | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    void request<SecretUrlSettings>(settingsPath).then(
+    void request<T>(settingsPath).then(
       (result) => {
         if (active) setSettings(result);
       },
@@ -57,29 +71,21 @@ function SecretUrlSection({
     };
   }, [settingsPath, noun]);
 
-  async function change(create: boolean) {
+  function update(next: T) {
+    setSettings(next);
+    onChange?.(next);
+  }
+
+  /** Runs one change at a time, so no response can undo a later one. */
+  async function change(action: () => Promise<void>) {
     setBusy(true);
     setError(null);
     setMessage(null);
     try {
-      if (create) {
-        const result = await request<SecretUrlSettings & { path: string }>(
-          settingsPath,
-          { method: "POST" },
-        );
-        setSettings(result);
-        setUrl(new URL(result.path, window.location.origin).href);
-        setMessage(
-          `${capitalize(noun)} URL created. Previous URLs are now revoked.`,
-        );
-      } else {
-        setSettings(
-          await request<SecretUrlSettings>(settingsPath, { method: "DELETE" }),
-        );
-        setUrl(null);
-        setMessage(revokedMessage);
-      }
+      await action();
     } catch (reason) {
+      // It may have failed because another tab changed or revoked this.
+      await request<T>(settingsPath).then(update, () => {});
       setError(
         reason instanceof Error ? reason.message : `Could not update ${noun}.`,
       );
@@ -87,11 +93,38 @@ function SecretUrlSection({
       setBusy(false);
     }
   }
+  const create = () =>
+    change(async () => {
+      const result = await request<T & { path: string }>(settingsPath, {
+        method: "POST",
+      });
+      update(result);
+      setUrl(new URL(result.path, window.location.origin).href);
+      setMessage(
+        `${capitalize(noun)} URL created. Previous URLs are now revoked.`,
+      );
+    });
+  const revoke = () =>
+    change(async () => {
+      update(await request<T>(settingsPath, { method: "DELETE" }));
+      setUrl(null);
+      setMessage(revokedMessage);
+    });
+  const patch = (changes: Partial<T>) =>
+    change(async () =>
+      update(
+        await request<T>(settingsPath, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(changes),
+        }),
+      ),
+    );
 
   return (
     <Section title={title}>
       {description}
-      {url && (
+      {url && settings?.enabled && (
         <>
           <label className="mt-4 block text-sm text-muted">
             Private {noun} URL — copy it now
@@ -117,7 +150,7 @@ function SecretUrlSection({
           type="button"
           className={buttonClass}
           disabled={busy || !settings}
-          onClick={() => void change(true)}
+          onClick={() => void create()}
         >
           {settings?.enabled
             ? "Generate replacement URL"
@@ -128,12 +161,14 @@ function SecretUrlSection({
             type="button"
             className={buttonClass}
             disabled={busy}
-            onClick={() => void change(false)}
+            onClick={() => void revoke()}
           >
             Revoke {noun}
           </button>
         )}
       </div>
+      {settings?.enabled &&
+        renderActive?.(settings, (changes) => void patch(changes), busy)}
       <Feedback message={message} error={error} />
     </Section>
   );
@@ -168,12 +203,27 @@ export function CalendarSubscriptionSection() {
 }
 
 export function LogbookFeedSection() {
+  const { settings, setSettings } = useOutletContext<AppOutletContext>();
   return (
-    <SecretUrlSection
+    <SecretUrlSection<LogbookFeedSettings>
       title="Public logbook feed"
       settingsPath="/api/settings/logbook-feed"
       noun="logbook feed"
-      revokedMessage="Logbook feed revoked."
+      revokedMessage="Logbook feed revoked. Your profile is not public."
+      onChange={({ profileEnabled }) =>
+        setSettings((current) => ({
+          ...current,
+          publicProfile: profileEnabled,
+        }))
+      }
+      renderActive={({ profileEnabled }, patch, busy) => (
+        <ProfileToggle
+          username={settings.username}
+          enabled={profileEnabled}
+          busy={busy}
+          onChange={(profileEnabled) => patch({ profileEnabled })}
+        />
+      )}
       description={
         <>
           <p className="text-sm text-muted">
@@ -187,6 +237,11 @@ export function LogbookFeedSection() {
             read your site’s source. Generating a replacement or revoking it
             disables the previous URL within five minutes.
           </p>
+          <p className="mt-2 text-xs text-muted">
+            A new feed also makes your profile public: a page with your username
+            and logbook, at an address anyone can guess. You can turn it off and
+            keep the feed.
+          </p>
         </>
       }
     >
@@ -199,6 +254,46 @@ const { entries } = await res.json();
         </pre>
       )}
     </SecretUrlSection>
+  );
+}
+
+function ProfileToggle({
+  username,
+  enabled,
+  busy,
+  onChange,
+}: {
+  username: string;
+  enabled: boolean;
+  busy: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  const href = profileHref(username);
+  return (
+    <div className="mt-5 border-t border-divider pt-4">
+      <label className="flex items-center gap-2 text-sm text-ink">
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={busy}
+          onChange={(event) => onChange(event.currentTarget.checked)}
+          className="size-4 accent-[var(--color-accent)]"
+        />
+        Public profile
+      </label>
+      <p className="mt-2 text-xs text-muted">
+        Shows your username and logbook to anyone, without signing in. Unlike
+        the feed’s private URL, the address is easy to guess: it is just your
+        username. A replacement feed URL does not change it.
+      </p>
+      {enabled && (
+        <p className="mt-2 text-sm break-all">
+          <Link to={href} className="text-accent underline">
+            {new URL(href, window.location.origin).href}
+          </Link>
+        </p>
+      )}
+    </div>
   );
 }
 
