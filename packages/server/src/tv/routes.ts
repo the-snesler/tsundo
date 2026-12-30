@@ -5,6 +5,7 @@ import type {
   TvDetail,
   TvLastAiring,
   TvMetadata,
+  TvRuntimes,
   TvScheduledEpisode,
   TvSearchResult,
   TvSeason,
@@ -18,7 +19,12 @@ import { tmdbCoverKey } from "../covers/coverKeys.js";
 import type { CachedCard, MetadataCollection } from "../metadata/collection.js";
 import { fetchEach } from "../metadata/fetchEach.js";
 import { parseIds, registerMetadataRoutes } from "../metadata/routes.js";
-import { isIsoDay, nextEpisodeExpired, scheduleForShow } from "./schedule.js";
+import {
+  episodeRuntimes,
+  isIsoDay,
+  nextEpisodeExpired,
+  scheduleForShow,
+} from "./schedule.js";
 
 function metadataRowToDto(row: TvMetadataTable): TvMetadata {
   return {
@@ -315,5 +321,26 @@ export function registerTvRoutes(
         a.episodeNumber - b.episodeNumber,
     );
     return c.json(episodes);
+  });
+
+  // Cache-only like the schedule, for the year in review's hours watched. A
+  // show whose catalog was never fetched is simply missing.
+  app.get("/api/tv/runtimes", async (c) => {
+    const idsParam = c.req.query("ids");
+    const ids = idsParam ? parseIds(idsParam) : [];
+    if (ids.length === 0) return c.json<TvRuntimes>({});
+    const rows = await database
+      .selectFrom("tv_metadata")
+      .select(["tmdb_id", "seasons"])
+      .where("tmdb_id", "in", ids)
+      .execute();
+    return c.json<TvRuntimes>(
+      Object.fromEntries(
+        rows.map((row) => [
+          row.tmdb_id,
+          episodeRuntimes(JSON.parse(row.seasons ?? "[]") as TvSeason[]),
+        ]),
+      ),
+    );
   });
 }

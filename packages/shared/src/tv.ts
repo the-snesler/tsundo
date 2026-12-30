@@ -68,6 +68,10 @@ export interface TvScheduledEpisode extends TvAiring {
   tmdbId: number;
 }
 
+/** `GET /api/tv/runtimes?ids=`: TMDB id → episode key (see `episodeKey()`)
+ *  → minutes, for the episodes whose length is known. */
+export type TvRuntimes = Record<string, Record<string, number>>;
+
 export interface TvEpisode {
   seasonNumber: number;
   episodeNumber: number;

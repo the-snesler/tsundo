@@ -15,6 +15,7 @@ import { MEDIA_LIBRARY_COVER_WIDTH } from "../media/MediaCover";
 import { releaseState } from "../media/release";
 import { META_STATUS_LABELS } from "../media/status";
 import { useToday } from "../media/useToday";
+import { Parcel } from "../tsundone/Parcel";
 import { cardCaption, releaseCaption } from "./libraryCaptions";
 import { LibraryItemCard } from "./LibraryItemCard";
 import { libraryItemLink } from "./libraryItemLink";
@@ -250,6 +251,7 @@ export default function Library() {
           </div>
           {!authenticated && items.length > 0 && <GuestShelfNotice db={db} />}
         </header>
+        <Parcel db={db} scope={scope} today={today} />
         {items.length === 0 && !authenticated ? (
           <GuestEmptyShelf db={db} />
         ) : items.length === 0 ? (
